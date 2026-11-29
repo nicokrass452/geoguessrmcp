@@ -75,18 +75,18 @@ export function SettingsModal({
         : 'Offline';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b1020]/80 p-4 backdrop-blur-md">
-      <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#121a2e] text-[#eef1f8] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d14]/80 p-4 backdrop-blur-md">
+      <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#11141c] text-[#eef0f5] shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <Settings className="h-5 w-5 text-[#22c55e]" />
-            <h2 className="text-base font-bold">Settings</h2>
+            <Settings className="h-5 w-5 text-[#ff7a2f]" />
+            <h2 className="text-base font-medium">Settings</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close settings"
-            className="rounded-lg p-1.5 text-[#8d97ae] hover:bg-[#18223a] hover:text-white transition"
+            className="rounded-lg p-1.5 text-[#8a91a3] hover:bg-[#1a1e28] hover:text-white transition"
           >
             <X className="h-4 w-4" />
           </button>
@@ -94,14 +94,14 @@ export function SettingsModal({
 
         {/* Segmented tabs */}
         <div className="border-b border-white/10 px-5 pt-3 pb-3">
-          <div className="inline-flex rounded-xl border border-white/10 bg-[#0b1020] p-1 gap-1">
+          <div className="inline-flex rounded-xl border border-white/10 bg-[#0b0d14] p-1 gap-1">
             <button
               type="button"
               onClick={() => setTab('general')}
               className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
                 tab === 'general'
-                  ? 'bg-[#18223a] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]'
-                  : 'text-[#8d97ae] hover:text-white'
+                  ? 'bg-[#1a1e28] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]'
+                  : 'text-[#8a91a3] hover:text-white'
               }`}
             >
               General
@@ -111,8 +111,8 @@ export function SettingsModal({
               onClick={() => setTab('developer')}
               className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
                 tab === 'developer'
-                  ? 'bg-[#18223a] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]'
-                  : 'text-[#8d97ae] hover:text-white'
+                  ? 'bg-[#1a1e28] text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]'
+                  : 'text-[#8a91a3] hover:text-white'
               }`}
             >
               Developer &amp; MCP
@@ -124,7 +124,7 @@ export function SettingsModal({
           {tab === 'general' ? (
             <>
               <div>
-                <label className="mb-1.5 block text-sm font-semibold text-[#eef1f8]">
+                <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
                   Your display name
                 </label>
                 <input
@@ -132,12 +132,12 @@ export function SettingsModal({
                   maxLength={40}
                   value={draftName}
                   onChange={(e) => setDraftName(e.target.value)}
-                  className="w-full rounded-xl border border-white/15 bg-[#0b1020] px-3.5 py-2.5 text-sm text-[#eef1f8] focus:border-[#22c55e] focus:outline-none"
+                  className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="mb-1.5 block text-sm font-semibold text-[#eef1f8]">
+                <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
                   Default street image source
                 </label>
                 <select
@@ -145,7 +145,7 @@ export function SettingsModal({
                   onChange={(e) =>
                     setDraftProvider(e.target.value as PanoramaProviderChoice)
                   }
-                  className="w-full rounded-xl border border-white/15 bg-[#0b1020] px-3.5 py-2.5 text-sm text-[#eef1f8] focus:border-[#22c55e] focus:outline-none"
+                  className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none"
                 >
                   <option value="auto">Auto (best available)</option>
                   <option value="open">Open 360° Procedural</option>
@@ -167,13 +167,13 @@ export function SettingsModal({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-[#eef1f8]">
+                  <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
                     AI move limit per round
                   </label>
                   <select
                     value={String(draftSteps)}
                     onChange={(e) => setDraftSteps(Number(e.target.value))}
-                    className="w-full rounded-xl border border-white/15 bg-[#0b1020] px-3.5 py-2.5 text-sm text-[#eef1f8] focus:border-[#22c55e] focus:outline-none"
+                    className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none"
                   >
                     <option value="3">3 moves</option>
                     <option value="5">5 moves</option>
@@ -185,13 +185,13 @@ export function SettingsModal({
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-sm font-semibold text-[#eef1f8]">
+                  <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
                     AI turn timeout
                   </label>
                   <select
                     value={String(draftTimeout)}
                     onChange={(e) => setDraftTimeout(Number(e.target.value))}
-                    className="w-full rounded-xl border border-white/15 bg-[#0b1020] px-3.5 py-2.5 text-sm text-[#eef1f8] focus:border-[#22c55e] focus:outline-none"
+                    className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none"
                   >
                     <option value="60">60 seconds</option>
                     <option value="120">120 seconds</option>
@@ -203,15 +203,15 @@ export function SettingsModal({
             </>
           ) : (
             <div className="space-y-4 text-sm">
-              <div className="rounded-xl border border-white/10 bg-[#0b1020] p-3.5 space-y-2.5">
+              <div className="rounded-xl border border-white/10 bg-[#0b0d14] p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs font-bold uppercase tracking-wider text-[#8d97ae]">
-                      Detected AI CLIs ({agyRunner?.availableModels?.length ?? 0}{' '}
-                      models)
+                    <div className="text-xs font-medium text-[#8a91a3]">
+                      Detected AI CLIs · {agyRunner?.availableModels?.length ?? 0}{' '}
+                      models
                     </div>
-                    <div className="text-[11px] text-[#8d97ae] mt-0.5">
-                      Local model catalogs &amp; reasoning efforts discovered from installed CLIs
+                    <div className="text-[11px] text-[#8a91a3] mt-0.5">
+                      Local model catalogs and reasoning efforts discovered from installed CLIs
                     </div>
                   </div>
                   {onRefreshModels && (
@@ -219,10 +219,11 @@ export function SettingsModal({
                       type="button"
                       disabled={refreshing}
                       onClick={() => void handleRefresh()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#18223a] px-2.5 py-1.5 text-xs font-semibold text-white hover:border-[#22c55e] disabled:opacity-50 transition"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#1a1e28] px-2.5 py-1.5 text-xs font-medium text-[#eef0f5] hover:border-[#ff7a2f]/60 hover:bg-[#222734] disabled:opacity-50 transition"
                     >
                       <RefreshCw
                         className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`}
+                        strokeWidth={1.5}
                       />
                       <span>{refreshing ? 'Refreshing…' : 'Refresh models'}</span>
                     </button>
@@ -238,32 +239,32 @@ export function SettingsModal({
                       <div className="min-w-0 flex items-center gap-2">
                         <span
                           className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                            p.available ? 'bg-[#22c55e]' : 'bg-[#64748b]'
+                            p.available ? 'bg-[#4cc38a]' : 'bg-[#8a91a3]/50'
                           }`}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">
+                          <div className="text-xs font-medium text-[#eef0f5] truncate">
                             {p.label}{' '}
                             {p.version && (
-                              <span className="font-mono text-[11px] text-[#8d97ae]">
+                              <span className="geo-coord text-[11px] text-[#8a91a3]">
                                 {p.version}
                               </span>
                             )}
                           </div>
                           {p.error && (
-                            <div className="text-[11px] text-amber-300 truncate">
+                            <div className="text-[11px] text-[#e3b65c] truncate">
                               {p.error}
                             </div>
                           )}
                         </div>
                       </div>
-                      <span className="shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] font-semibold text-[#cbd5e1]">
+                      <span className="shrink-0 rounded-md border border-white/[0.08] px-2 py-0.5 text-[11px] tabular text-[#a3a9b8]">
                         {p.available ? `${p.modelCount} models` : 'Not found'}
                       </span>
                     </div>
                   ))}
                   {(!agyRunner?.providers || agyRunner.providers.length === 0) && (
-                    <div className="text-xs text-[#8d97ae]">
+                    <div className="text-xs text-[#8a91a3]">
                       {agyRunner?.available
                         ? 'CLI runner ready'
                         : 'No AI CLIs detected yet (agy, codex, claude)'}
@@ -272,37 +273,37 @@ export function SettingsModal({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-white/10 bg-[#0b1020] p-3.5">
-                <div className="text-xs font-bold uppercase tracking-wider text-[#8d97ae]">
-                  External MCP Bridge
+              <div className="rounded-xl border border-white/10 bg-[#0b0d14] p-3.5">
+                <div className="text-xs font-medium text-[#8a91a3]">
+                  External MCP bridge
                 </div>
                 <div className="mt-1 font-semibold text-white">{mcpLabel}</div>
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#8d97ae]">
-                  <Terminal className="h-3.5 w-3.5 text-[#22c55e]" />
+                <div className="flex items-center gap-2 text-xs font-medium text-[#8a91a3]">
+                  <Terminal className="h-3.5 w-3.5 text-[#ff7a2f]" />
                   <span>Connect your own MCP agent</span>
                 </div>
-                <p className="text-xs text-[#8d97ae] leading-relaxed">
+                <p className="text-xs text-[#8a91a3] leading-relaxed">
                   Add this configuration to Antigravity (
-                  <code className="text-[#eef1f8]">~/.gemini/config/mcp_config.json</code>),
+                  <code className="text-[#eef0f5]">~/.gemini/config/mcp_config.json</code>),
                   Claude Desktop, or Cursor — or start{' '}
-                  <code className="text-[#eef1f8]">npm run mcp:http</code> for
+                  <code className="text-[#eef0f5]">npm run mcp:http</code> for
                   Streamable HTTP &amp; SSE.
                 </p>
                 <div className="relative">
-                  <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b1020] p-3 font-mono text-xs text-emerald-300">
+                  <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b0d14] p-3 font-mono text-xs text-[#a3a9b8]">
                     {MCP_SNIPPET_STDIO}
                   </pre>
                   <button
                     type="button"
                     onClick={handleCopyStdio}
-                    className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg border border-white/15 bg-[#18223a] px-2.5 py-1 text-xs font-semibold text-[#eef1f8] hover:bg-[#223050] transition"
+                    className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg border border-white/15 bg-[#1a1e28] px-2.5 py-1 text-xs font-semibold text-[#eef0f5] hover:bg-[#222734] transition"
                   >
                     {copiedStdio ? (
                       <>
-                        <Check className="h-3 w-3 text-[#22c55e]" />
+                        <Check className="h-3 w-3 text-[#ff7a2f]" />
                         <span>Copied</span>
                       </>
                     ) : (
@@ -313,7 +314,7 @@ export function SettingsModal({
                     )}
                   </button>
                 </div>
-                <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b1020] p-3 font-mono text-xs text-sky-300">
+                <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b0d14] p-3 font-mono text-xs text-[#a3a9b8]">
                   {MCP_SNIPPET_HTTP}
                 </pre>
               </div>
@@ -321,11 +322,11 @@ export function SettingsModal({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-white/10 bg-[#0b1020]/60 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-white/10 bg-[#0b0d14]/60 px-5 py-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl border border-white/15 bg-transparent px-4 py-2 text-sm font-semibold text-[#8d97ae] hover:text-white transition"
+            className="rounded-xl border border-white/15 bg-transparent px-4 py-2 text-sm font-semibold text-[#8a91a3] hover:text-white transition"
           >
             {tab === 'developer' ? 'Close' : 'Cancel'}
           </button>
@@ -341,7 +342,7 @@ export function SettingsModal({
                 });
                 onClose();
               }}
-              className="rounded-xl bg-[#22c55e] px-5 py-2 text-sm font-bold text-[#052e14] shadow-[0_8px_24px_rgba(34,197,94,0.25)] hover:bg-[#34d369] transition"
+              className="rounded-xl bg-[#ff7a2f] px-5 py-2 text-sm font-medium text-[#1f0e03] hover:bg-[#ff8d4d] transition"
             >
               Save settings
             </button>
