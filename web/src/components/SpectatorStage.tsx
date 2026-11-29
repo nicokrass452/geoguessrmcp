@@ -72,7 +72,7 @@ export function SpectatorStage({
               <button
                 type="button"
                 onClick={onForceEndRound}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#1a1e28] px-4 py-2 text-sm font-semibold text-[#eef0f5] hover:bg-[#223050] transition"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#1a1e28] px-4 py-2 text-sm font-semibold text-[#eef0f5] hover:bg-[#222734] transition"
               >
                 <FastForward className="h-3.5 w-3.5 text-[#a3a9b8]" />
                 <span>End round now</span>

@@ -8,8 +8,10 @@ import {
   copyTextToClipboard,
 } from '../lib/playerSession';
 import {
+  EFFORT_LABELS,
   FALLBACK_AGY_MODELS,
   formatDurationLabel,
+  getEffectiveEffort,
   getModelUiMeta,
   getPlayerInitials,
   LOCATION_META,
@@ -79,13 +81,22 @@ export function WaitingRoomLobby({
   const aiRoster = [
     ...configuredModelIds.map((modelId) => {
       const opt = availableModels.find((m) => m.id === modelId);
-      const meta = getModelUiMeta(modelId, opt?.family, opt?.label);
+      const meta = getModelUiMeta(modelId, opt?.family, opt?.label, opt);
+      const effort = opt
+        ? getEffectiveEffort(
+            opt,
+            agyRunner?.defaultEffort,
+            agyRunner?.modelEfforts
+          )
+        : undefined;
       return {
         key: `model:${modelId}`,
         modelId,
         name: meta.shortName,
         badge: meta.badge,
         color: meta.color,
+        providerShort: meta.providerShort,
+        effortLabel: effort ? EFFORT_LABELS[effort] : undefined,
         removable: true,
       };
     }),
@@ -95,6 +106,8 @@ export function WaitingRoomLobby({
       name: a.name,
       badge: getPlayerInitials(a.name),
       color: a.color,
+      providerShort: 'MCP',
+      effortLabel: undefined,
       removable: false,
     })),
   ];
@@ -222,8 +235,8 @@ export function WaitingRoomLobby({
               {state.roomCode}
             </button>
             {copiedCode && (
-              <div className="mb-2 text-xs font-semibold text-[#ff7a2f]">
-                Room code copied!
+              <div className="mb-2 text-xs font-medium text-[#ff7a2f]">
+                Room code copied
               </div>
             )}
 
@@ -311,8 +324,13 @@ export function WaitingRoomLobby({
                   <b className="flex-1 truncate text-[15px] font-medium text-white">
                     {ai.name}
                   </b>
+                  {ai.effortLabel && (
+                    <span className="rounded-md border border-white/[0.08] px-2 py-0.5 text-[12px] text-[#8a91a3]">
+                      {ai.effortLabel}
+                    </span>
+                  )}
                   <span className="rounded-md border border-white/[0.08] px-2 py-0.5 text-[12px] text-[#a3a9b8]">
-                    AI
+                    {ai.providerShort}
                   </span>
                   {isHost && ai.removable && (
                     <button
@@ -345,9 +363,9 @@ export function WaitingRoomLobby({
                   </button>
 
                   {showAddAi && unselectedModels.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5 pl-[52px]">
+                    <div className="mt-3 flex max-h-[160px] flex-wrap gap-1.5 overflow-y-auto custom-scrollbar pl-[52px]">
                       {unselectedModels.map((m) => {
-                        const meta = getModelUiMeta(m.id, m.family, m.label);
+                        const meta = getModelUiMeta(m.id, m.family, m.label, m);
                         return (
                           <button
                             key={m.id}
@@ -361,6 +379,9 @@ export function WaitingRoomLobby({
                               className="h-2.5 w-2.5 rounded-full"
                             />
                             <span>{meta.shortName}</span>
+                            <span className="text-[11px] text-[#8a91a3]">
+                              {meta.providerShort}
+                            </span>
                           </button>
                         );
                       })}
@@ -392,7 +413,7 @@ export function WaitingRoomLobby({
                 type="button"
                 disabled={busyAction || !nameDraft.trim()}
                 onClick={handleSaveName}
-                className="rounded-xl bg-[#1a1e28] border border-white/15 px-3.5 py-2 text-sm font-semibold text-white hover:bg-[#223050]"
+                className="rounded-xl bg-[#1a1e28] border border-white/15 px-3.5 py-2 text-sm font-medium text-white hover:bg-[#222734]"
               >
                 Save
               </button>

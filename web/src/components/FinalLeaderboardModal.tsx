@@ -264,7 +264,7 @@ export function FinalLeaderboardModal({
           <button
             type="button"
             onClick={onOpenSetup}
-            className="inline-flex items-center gap-2 rounded-[14px] border border-white/15 bg-[#1a1e28] px-6 py-4 text-[16px] font-medium text-[#eef0f5] hover:bg-[#223050] transition"
+            className="inline-flex items-center gap-2 rounded-[14px] border border-white/15 bg-[#1a1e28] px-6 py-4 text-[16px] font-medium text-[#eef0f5] hover:bg-[#222734] transition"
           >
             <span>Change settings</span>
           </button>

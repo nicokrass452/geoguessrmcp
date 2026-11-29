@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Settings, Terminal, X } from 'lucide-react';
+import { Check, Copy, RefreshCw, Settings, Terminal, X } from 'lucide-react';
 import type {
   AgyRunnerStatus,
   HealthInfo,
@@ -18,6 +18,7 @@ export interface SettingsModalProps {
   health: HealthInfo | null;
   mcpStatus?: McpStatusInfo;
   agyRunner?: AgyRunnerStatus;
+  onRefreshModels?: () => Promise<void> | void;
   onSaveGeneral: (patch: {
     humanName: string;
     provider: PanoramaProviderChoice;
@@ -36,6 +37,7 @@ export function SettingsModal({
   health,
   mcpStatus,
   agyRunner,
+  onRefreshModels,
   onSaveGeneral,
   onClose,
 }: SettingsModalProps) {
@@ -46,6 +48,17 @@ export function SettingsModal({
   const [draftSteps, setDraftSteps] = useState(maxStepsPerRound);
   const [draftTimeout, setDraftTimeout] = useState(timeoutSec);
   const [copiedStdio, setCopiedStdio] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = async () => {
+    if (!onRefreshModels || refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefreshModels();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleCopyStdio = async () => {
     const ok = await copyTextToClipboard(MCP_SNIPPET_STDIO);
@@ -190,23 +203,81 @@ export function SettingsModal({
             </>
           ) : (
             <div className="space-y-4 text-sm">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl border border-white/10 bg-[#0b0d14] p-3.5">
-                  <div className="text-xs font-medium text-[#8a91a3]">
-                    Built-in AI Runner
+              <div className="rounded-xl border border-white/10 bg-[#0b0d14] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-[#8a91a3]">
+                      Detected AI CLIs · {agyRunner?.availableModels?.length ?? 0}{' '}
+                      models
+                    </div>
+                    <div className="text-[11px] text-[#8a91a3] mt-0.5">
+                      Local model catalogs and reasoning efforts discovered from installed CLIs
+                    </div>
                   </div>
-                  <div className="mt-1 font-semibold text-white">
-                    {agyRunner?.available
-                      ? 'Ready (agy CLI found)'
-                      : 'Unavailable (set AGY_BIN)'}
-                  </div>
+                  {onRefreshModels && (
+                    <button
+                      type="button"
+                      disabled={refreshing}
+                      onClick={() => void handleRefresh()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#1a1e28] px-2.5 py-1.5 text-xs font-medium text-[#eef0f5] hover:border-[#ff7a2f]/60 hover:bg-[#222734] disabled:opacity-50 transition"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`}
+                        strokeWidth={1.5}
+                      />
+                      <span>{refreshing ? 'Refreshing…' : 'Refresh models'}</span>
+                    </button>
+                  )}
                 </div>
-                <div className="rounded-xl border border-white/10 bg-[#0b0d14] p-3.5">
-                  <div className="text-xs font-medium text-[#8a91a3]">
-                    External MCP Bridge
-                  </div>
-                  <div className="mt-1 font-semibold text-white">{mcpLabel}</div>
+
+                <div className="space-y-1.5">
+                  {(agyRunner?.providers ?? []).map((p) => (
+                    <div
+                      key={p.provider}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span
+                          className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                            p.available ? 'bg-[#4cc38a]' : 'bg-[#8a91a3]/50'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-[#eef0f5] truncate">
+                            {p.label}{' '}
+                            {p.version && (
+                              <span className="geo-coord text-[11px] text-[#8a91a3]">
+                                {p.version}
+                              </span>
+                            )}
+                          </div>
+                          {p.error && (
+                            <div className="text-[11px] text-[#e3b65c] truncate">
+                              {p.error}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-md border border-white/[0.08] px-2 py-0.5 text-[11px] tabular text-[#a3a9b8]">
+                        {p.available ? `${p.modelCount} models` : 'Not found'}
+                      </span>
+                    </div>
+                  ))}
+                  {(!agyRunner?.providers || agyRunner.providers.length === 0) && (
+                    <div className="text-xs text-[#8a91a3]">
+                      {agyRunner?.available
+                        ? 'CLI runner ready'
+                        : 'No AI CLIs detected yet (agy, codex, claude)'}
+                    </div>
+                  )}
                 </div>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#0b0d14] p-3.5">
+                <div className="text-xs font-medium text-[#8a91a3]">
+                  External MCP bridge
+                </div>
+                <div className="mt-1 font-semibold text-white">{mcpLabel}</div>
               </div>
 
               <div className="space-y-2">
@@ -228,7 +299,7 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={handleCopyStdio}
-                    className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg border border-white/15 bg-[#1a1e28] px-2.5 py-1 text-xs font-semibold text-[#eef0f5] hover:bg-[#223050] transition"
+                    className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg border border-white/15 bg-[#1a1e28] px-2.5 py-1 text-xs font-semibold text-[#eef0f5] hover:bg-[#222734] transition"
                   >
                     {copiedStdio ? (
                       <>
