@@ -5,6 +5,7 @@ import type {
   LeaderboardPayload,
   MoveDirection,
   PlayerInfo,
+  RegisteredAgentInfo,
 } from '@geoguessr-mcp/shared';
 
 export interface McpHeartbeatPayload {
@@ -55,8 +56,11 @@ export interface BackendClientOptions {
   backendUrl: string;
   agentName: string;
   agentId?: string;
+  agentToken?: string;
+  roomCode?: string;
   model?: string;
   transport: string;
+  allowAgentOverride?: boolean;
 }
 
 export class GameBackendClient {
@@ -64,7 +68,10 @@ export class GameBackendClient {
   private readonly agentName: string;
   private readonly model: string;
   private readonly transport: string;
+  private readonly roomCode?: string;
+  private readonly allowAgentOverride: boolean;
   private agentId?: string;
+  private agentToken?: string;
   private lastOverrideAgentId?: string;
   private usedDefaultAgent = false;
   private ws: WebSocket | null = null;
@@ -76,9 +83,23 @@ export class GameBackendClient {
   constructor(opts: BackendClientOptions) {
     this.backendUrl = opts.backendUrl.replace(/\/+$/, '');
     this.agentName = opts.agentName;
-    this.agentId = opts.agentId;
+    this.agentId = opts.agentId?.trim() || undefined;
+    this.agentToken =
+      opts.agentToken?.trim() ||
+      process.env.GEOGUESSR_AGENT_TOKEN?.trim() ||
+      undefined;
+    this.roomCode =
+      opts.roomCode?.trim() ||
+      process.env.GEOGUESSR_ROOM_CODE?.trim() ||
+      undefined;
     this.model = opts.model || 'external-mcp';
     this.transport = opts.transport;
+    this.allowAgentOverride =
+      opts.allowAgentOverride ?? opts.transport === 'stdio';
+  }
+
+  public allowsAgentOverride(): boolean {
+    return this.allowAgentOverride;
   }
 
   public getAgentId(): string | undefined {
@@ -135,7 +156,8 @@ export class GameBackendClient {
   private async requestJson<T>(
     path: string,
     init?: RequestInit,
-    timeoutMs?: number
+    timeoutMs?: number,
+    overrideAgentToken?: string
   ): Promise<T> {
     let controller: AbortController | undefined;
     let timer: NodeJS.Timeout | undefined;
@@ -154,12 +176,23 @@ export class GameBackendClient {
       timer.unref?.();
     }
 
+    const effectiveToken = overrideAgentToken || this.agentToken;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (effectiveToken) {
+      headers['X-Agent-Token'] = effectiveToken;
+    }
+    if (this.roomCode) {
+      headers['X-Room-Code'] = this.roomCode;
+    }
+
     let res: Response;
     let text: string;
     try {
       res = await fetch(`${this.backendUrl}${path}`, {
         ...init,
-        headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+        headers: { ...headers, ...(init?.headers || {}) },
         ...(controller ? { signal: controller.signal } : {}),
       });
       text = await res.text();
@@ -188,16 +221,24 @@ export class GameBackendClient {
 
   public async connect(): Promise<PlayerInfo> {
     this.closing = false;
-    const player = await this.requestJson<PlayerInfo>('/api/agents/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        agentId: this.agentId,
-        name: this.agentName,
-        model: this.model,
-        transport: this.transport,
-      }),
-    });
+    const player = await this.requestJson<RegisteredAgentInfo>(
+      '/api/agents/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          agentId: this.agentId,
+          agentToken: this.agentToken,
+          name: this.agentName,
+          model: this.model,
+          transport: this.transport,
+          ...(this.roomCode ? { roomCode: this.roomCode } : {}),
+        }),
+      }
+    );
     this.agentId = player.id;
+    if (player.agentToken) {
+      this.agentToken = player.agentToken;
+    }
     this.openWebSocket();
     return player;
   }
@@ -207,11 +248,19 @@ export class GameBackendClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
 
     const wsBase = this.backendUrl.replace(/^http/i, 'ws');
+    const roomParam = this.roomCode
+      ? `&roomCode=${encodeURIComponent(this.roomCode)}`
+      : '';
     const url = `${wsBase}/ws?role=agent&agentId=${encodeURIComponent(
       this.agentId
-    )}`;
+    )}${roomParam}`;
 
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(
+      url,
+      this.agentToken
+        ? { headers: { 'X-Agent-Token': this.agentToken } }
+        : undefined
+    );
     this.ws = ws;
 
     ws.on('open', () => {
@@ -313,53 +362,81 @@ export class GameBackendClient {
   }
 
   private async withAutoReconnect<T>(
-    fn: (id: string) => Promise<T>,
-    overrideAgentId?: string
+    fn: (id: string, token?: string) => Promise<T>,
+    overrideAgentId?: string,
+    overrideAgentToken?: string
   ): Promise<T> {
-    if (overrideAgentId) {
-      this.lastOverrideAgentId = overrideAgentId;
-      await this.cleanupUnusedDefaultAgent(overrideAgentId);
-      return await fn(overrideAgentId);
+    const cleanOverride = overrideAgentId?.trim();
+    if (cleanOverride) {
+      if (this.agentId && cleanOverride === this.agentId) {
+        this.usedDefaultAgent = true;
+        return await fn(this.agentId, overrideAgentToken || this.agentToken);
+      }
+      if (!this.allowAgentOverride) {
+        throw new Error(
+          'Valid agent token required: HTTP/SSE MCP sessions cannot act as another agentId.'
+        );
+      }
+      const token = overrideAgentToken?.trim() || undefined;
+      if (!token && this.agentId && cleanOverride !== this.agentId) {
+        throw new Error(
+          'Valid agent token required to act on behalf of another agentId.'
+        );
+      }
+      this.lastOverrideAgentId = cleanOverride;
+      await this.cleanupUnusedDefaultAgent(cleanOverride);
+      return await fn(cleanOverride, token || this.agentToken);
     }
 
     this.usedDefaultAgent = true;
     const id = await this.ensureConnected();
     try {
-      return await fn(id);
+      return await fn(id, this.agentToken);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('Unknown agentId')) {
         await this.connect();
-        return await fn(this.agentId!);
+        return await fn(this.agentId!, this.agentToken);
       }
       throw err;
     }
   }
 
-  public async getState(overrideAgentId?: string): Promise<AgentGameState> {
+  public async getState(
+    overrideAgentId?: string,
+    overrideAgentToken?: string
+  ): Promise<AgentGameState> {
     return this.withAutoReconnect(
-      (id) =>
+      (id, token) =>
         this.requestJson<AgentGameState>(
-          `/api/agents/${encodeURIComponent(id)}/state`
+          `/api/agents/${encodeURIComponent(id)}/state`,
+          undefined,
+          undefined,
+          token
         ),
-      overrideAgentId
+      overrideAgentId,
+      overrideAgentToken
     );
   }
 
   public async lookAround(
     includeCompassOverlay = false,
-    overrideAgentId?: string
+    overrideAgentId?: string,
+    overrideAgentToken?: string
   ): Promise<AgentFramePayload> {
     return this.withAutoReconnect(
-      (id) =>
+      (id, token) =>
         this.requestJson<AgentFramePayload>(
           `/api/agents/${encodeURIComponent(id)}/look`,
           {
             method: 'POST',
             body: JSON.stringify({ includeCompassOverlay }),
-          }
+          },
+          undefined,
+          token
         ),
-      overrideAgentId
+      overrideAgentId,
+      overrideAgentToken
     );
   }
 
@@ -367,18 +444,22 @@ export class GameBackendClient {
     heading: number,
     pitch: number,
     zoom: number,
-    overrideAgentId?: string
+    overrideAgentId?: string,
+    overrideAgentToken?: string
   ): Promise<AgentFramePayload> {
     return this.withAutoReconnect(
-      (id) =>
+      (id, token) =>
         this.requestJson<AgentFramePayload>(
           `/api/agents/${encodeURIComponent(id)}/pan-zoom`,
           {
             method: 'POST',
             body: JSON.stringify({ heading, pitch, zoom }),
-          }
+          },
+          undefined,
+          token
         ),
-      overrideAgentId
+      overrideAgentId,
+      overrideAgentToken
     );
   }
 
@@ -386,9 +467,10 @@ export class GameBackendClient {
     direction?: MoveDirection;
     nodeId?: string;
     overrideAgentId?: string;
+    overrideAgentToken?: string;
   }): Promise<AgentFramePayload> {
     return this.withAutoReconnect(
-      (id) =>
+      (id, token) =>
         this.requestJson<AgentFramePayload>(
           `/api/agents/${encodeURIComponent(id)}/move`,
           {
@@ -397,22 +479,29 @@ export class GameBackendClient {
               direction: opts.direction,
               nodeId: opts.nodeId,
             }),
-          }
+          },
+          undefined,
+          token
         ),
-      opts.overrideAgentId
+      opts.overrideAgentId,
+      opts.overrideAgentToken
     );
   }
 
   public async returnToStart(
-    overrideAgentId?: string
+    overrideAgentId?: string,
+    overrideAgentToken?: string
   ): Promise<AgentFramePayload> {
     return this.withAutoReconnect(
-      (id) =>
+      (id, token) =>
         this.requestJson<AgentFramePayload>(
           `/api/agents/${encodeURIComponent(id)}/return-to-start`,
-          { method: 'POST' }
+          { method: 'POST' },
+          undefined,
+          token
         ),
-      overrideAgentId
+      overrideAgentId,
+      overrideAgentToken
     );
   }
 
@@ -421,7 +510,8 @@ export class GameBackendClient {
     longitude: number,
     reasoning?: string,
     overrideAgentId?: string,
-    wager?: number
+    wager?: number,
+    overrideAgentToken?: string
   ): Promise<{ accepted: true; agentState: AgentGameState }> {
     const body: {
       latitude: number;
@@ -437,15 +527,18 @@ export class GameBackendClient {
     }
 
     return this.withAutoReconnect(
-      (id) =>
+      (id, token) =>
         this.requestJson<{ accepted: true; agentState: AgentGameState }>(
           `/api/agents/${encodeURIComponent(id)}/guess`,
           {
             method: 'POST',
             body: JSON.stringify(body),
-          }
+          },
+          undefined,
+          token
         ),
-      overrideAgentId
+      overrideAgentId,
+      overrideAgentToken
     );
   }
 

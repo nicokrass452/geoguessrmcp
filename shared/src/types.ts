@@ -167,6 +167,7 @@ export interface PlayerInfo {
   totalScore: number;
   chips: number;
   currentWager: number | null;
+  hasWagered?: boolean;
   camera: CameraView;
   currentNodeId: string;
   stepCount: number;
@@ -174,6 +175,10 @@ export interface PlayerInfo {
   managed?: boolean;
   explorationCalls?: number;
   maxExplorationCalls?: number;
+}
+
+export interface RegisteredAgentInfo extends PlayerInfo {
+  agentToken: string;
 }
 
 export interface ActivityEvent {
@@ -232,6 +237,7 @@ export interface HumanPlayerView {
   totalScore: number;
   chips: number;
   currentWager: number | null;
+  hasWagered?: boolean;
   stepCount: number;
   mapillaryImageId?: string;
   panoramaUrl: string;
@@ -304,6 +310,7 @@ export interface AgentGameState {
     totalScore: number;
     chips?: number;
     currentWager?: number | null;
+    hasWagered?: boolean;
   }>;
   roundSummary: RoundSummary | null;
 }

@@ -134,14 +134,14 @@ export function useGameSocket() {
         playerId,
       });
       const activeToken = sessionToken || getSessionToken();
-      if (activeToken) {
-        params.set('sessionToken', activeToken);
-      }
       if (roomCode) {
         params.set('roomCode', roomCode);
       }
       const wsUrl = `${proto}//${window.location.host}/ws?${params.toString()}`;
-      socket = new WebSocket(wsUrl);
+      const protocols = activeToken
+        ? ['geoarena-v1', `auth.${activeToken}`]
+        : ['geoarena-v1'];
+      socket = new WebSocket(wsUrl, protocols);
 
       socket.onopen = () => {
         if (cancelled) return;

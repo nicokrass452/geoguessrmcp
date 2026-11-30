@@ -112,7 +112,12 @@ function decodeImageBytes(bytes: Buffer): {
   }
   // Check JPEG signature
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true });
+    const decoded = jpeg.decode(bytes, {
+      useTArray: true,
+      formatAsRGBA: true,
+      maxMemoryUsageInMB: 128,
+      maxResolutionInMP: 25,
+    });
     return {
       width: decoded.width,
       height: decoded.height,
@@ -573,8 +578,40 @@ export class PanoramaProviderManager {
           );
           return { entry: null, status: res.status };
         }
-        const arr = await res.arrayBuffer();
-        const bytes = Buffer.from(arr);
+        const maxBytes = 15 * 1024 * 1024;
+        const contentLen = Number(res.headers.get('content-length') || 0);
+        if (contentLen > maxBytes) {
+          await res.body?.cancel().catch(() => {});
+          console.warn(
+            `[Panorama] External image exceeded ${maxBytes} bytes (${contentLen}) for ${cacheKey}`
+          );
+          return { entry: null, status: 413 };
+        }
+        const chunks: Uint8Array[] = [];
+        let totalRead = 0;
+        const reader = res.body?.getReader();
+        if (reader) {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              totalRead += value.byteLength;
+              if (totalRead > maxBytes) {
+                await reader.cancel().catch(() => {});
+                console.warn(
+                  `[Panorama] External image stream exceeded ${maxBytes} bytes for ${cacheKey}`
+                );
+                return { entry: null, status: 413 };
+              }
+              chunks.push(value);
+            }
+          }
+        } else {
+          const arr = await res.arrayBuffer();
+          if (arr.byteLength > maxBytes) return { entry: null, status: 413 };
+          chunks.push(new Uint8Array(arr));
+        }
+        const bytes = Buffer.concat(chunks);
         const decoded = decodeImageBytes(bytes);
         if (!decoded || decoded.width < 512) return { entry: null };
 

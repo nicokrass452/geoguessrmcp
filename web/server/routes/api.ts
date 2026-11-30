@@ -24,13 +24,22 @@ const NewMatchSchema = z.object({
   humanName: z.string().trim().min(1).max(40).optional(),
   playerId: z.string().trim().min(1).max(80).optional(),
   roomCode: z.string().trim().min(1).max(24).optional(),
-  selectedModels: z.array(z.string().min(1)).optional(),
+  selectedModels: z.array(z.string().min(1).max(120)).max(32).optional(),
   defaultEffort: EffortSchema.optional(),
-  modelEfforts: z.record(z.string().min(1), EffortSchema).optional(),
+  modelEfforts: z
+    .record(z.string().min(1).max(120), EffortSchema)
+    .refine((r) => Object.keys(r).length <= 64, 'Too many model effort entries')
+    .optional(),
   maxStepsPerRound: z.number().int().min(2).max(20).optional(),
   timeoutSec: z.number().int().min(30).max(300).optional(),
   autoPlayEnabled: z.boolean().optional(),
   autoStart: z.boolean().optional(),
+});
+
+const HumanProfileSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  roomCode: z.string().trim().min(1).max(24).optional(),
+  playerId: z.string().trim().min(1).max(80).optional(),
 });
 
 const JoinRoomSchema = z.object({
@@ -76,6 +85,7 @@ const GuessSchema = z.object({
 
 const RegisterAgentSchema = z.object({
   agentId: z.string().min(1).max(80).optional(),
+  agentToken: z.string().min(1).max(160).optional(),
   name: z.string().min(1).max(60),
   model: z.string().max(80).optional(),
   transport: z.string().max(40).optional(),
@@ -84,17 +94,22 @@ const RegisterAgentSchema = z.object({
 
 const AgyConfigSchema = z.object({
   autoPlayEnabled: z.boolean().optional(),
-  selectedModels: z.array(z.string().min(1)).optional(),
+  selectedModels: z.array(z.string().min(1).max(120)).max(32).optional(),
   defaultEffort: EffortSchema.optional(),
-  modelEfforts: z.record(z.string().min(1), EffortSchema).optional(),
+  modelEfforts: z
+    .record(z.string().min(1).max(120), EffortSchema)
+    .refine((r) => Object.keys(r).length <= 64, 'Too many model effort entries')
+    .optional(),
   maxStepsPerRound: z.number().int().min(2).max(20).optional(),
   timeoutSec: z.number().int().min(30).max(300).optional(),
   roomCode: z.string().trim().min(1).max(24).optional(),
+  playerId: z.string().trim().min(1).max(80).optional(),
 });
 
 const AgyTriggerSchema = z.object({
-  models: z.array(z.string().min(1)).optional(),
+  models: z.array(z.string().min(1).max(120)).max(32).optional(),
   roomCode: z.string().trim().min(1).max(24).optional(),
+  playerId: z.string().trim().min(1).max(80).optional(),
 });
 
 const McpHeartbeatSchema = z.object({
@@ -150,6 +165,19 @@ function extractContext(
   };
 }
 
+function extractAgentToken(req: Request): string | undefined {
+  const headerToken = req.header('x-agent-token')?.trim();
+  if (headerToken) return headerToken;
+  const auth = req.header('authorization')?.trim();
+  if (auth && /^bearer\s+/i.test(auth)) {
+    const bearer = auth.replace(/^bearer\s+/i, '').trim();
+    if (bearer && !bearer.startsWith('gs1.')) {
+      return bearer;
+    }
+  }
+  return undefined;
+}
+
 function handleError(res: Response, err: unknown): void {
   const message =
     err instanceof Error ? err.message : 'Unexpected server error';
@@ -159,13 +187,17 @@ function handleError(res: Response, err: unknown): void {
     message.includes('Unknown panorama node')
       ? 404
       : message.includes('Only the room host') ||
-          message.includes('Valid session token required')
+          message.includes('Valid session token required') ||
+          message.includes('Valid agent token required') ||
+          message.includes('Live AI POV is only available')
         ? 403
         : message.includes('1v1 mode') ||
             message.includes('AI agents cannot join') ||
             message.includes('Spectator mode is AI-only')
           ? 409
-          : 400;
+          : message.includes('Too many active rooms')
+            ? 429
+            : 400;
   res.status(status).json({ error: message });
 }
 
@@ -266,7 +298,23 @@ export function createApiRouter(
   router.post('/match/new', async (req: Request, res: Response) => {
     try {
       const parsed = NewMatchSchema.parse(req.body ?? {});
-      const ctx = getCtx(req, parsed);
+      let ctx = getCtx(req, parsed);
+      if (!ctx.tokenVerified && ctx.autoIssue && sessionAuth) {
+        const preferredPlayerId =
+          ctx.playerId && !engine.isRegisteredPlayerId(ctx.playerId)
+            ? ctx.playerId
+            : undefined;
+        const issued = sessionAuth.issueSession({
+          preferredPlayerId,
+        });
+        res.setHeader('X-Session-Token', issued.sessionToken);
+        ctx = {
+          ...ctx,
+          playerId: issued.playerId,
+          tokenVerified: true,
+          sessionToken: issued.sessionToken,
+        };
+      }
       const state = await engine.startNewMatch({
         ...parsed,
         roomCode: ctx.roomCode,
@@ -481,6 +529,16 @@ export function createApiRouter(
     }
   });
 
+  router.post('/human/profile', (req: Request, res: Response) => {
+    try {
+      const parsed = HumanProfileSchema.parse(req.body ?? {});
+      const ctx = getCtx(req, parsed);
+      res.json(engine.updateHumanProfile(parsed.name, ctx));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
   router.post('/human/guess', (req: Request, res: Response) => {
     try {
       const parsed = GuessSchema.parse(req.body ?? {});
@@ -524,9 +582,10 @@ export function createApiRouter(
   router.post('/agents/register', (req: Request, res: Response) => {
     try {
       const parsed = RegisterAgentSchema.parse(req.body ?? {});
-      const ctx = extractContext(req, { roomCode: parsed.roomCode });
+      const ctx = getCtx(req, { roomCode: parsed.roomCode });
       const agent = engine.registerAgent({
         ...parsed,
+        agentToken: parsed.agentToken || extractAgentToken(req),
         roomCode: ctx.roomCode,
       });
       res.json(agent);
@@ -536,13 +595,23 @@ export function createApiRouter(
   });
 
   router.delete('/agents/:agentId', (req: Request, res: Response) => {
-    engine.disconnectAgent(String(req.params.agentId));
-    res.json({ disconnected: true });
+    try {
+      const agentId = String(req.params.agentId);
+      if (engine.getAgentInfo(agentId)) {
+        engine.assertAgentAuthorized(agentId, extractAgentToken(req));
+        engine.disconnectAgent(agentId);
+      }
+      res.json({ disconnected: true });
+    } catch (err) {
+      handleError(res, err);
+    }
   });
 
   router.get('/agents/:agentId/state', (req: Request, res: Response) => {
     try {
-      res.json(engine.getAgentState(String(req.params.agentId)));
+      const agentId = String(req.params.agentId);
+      engine.assertAgentAuthorized(agentId, extractAgentToken(req));
+      res.json(engine.getAgentState(agentId));
     } catch (err) {
       handleError(res, err);
     }
@@ -550,8 +619,10 @@ export function createApiRouter(
 
   router.post('/agents/:agentId/look', async (req: Request, res: Response) => {
     try {
+      const agentId = String(req.params.agentId);
+      engine.assertAgentAuthorized(agentId, extractAgentToken(req));
       const includeCompassOverlay = Boolean(req.body?.includeCompassOverlay);
-      const frame = await engine.getAgentFrame(String(req.params.agentId), {
+      const frame = await engine.getAgentFrame(agentId, {
         includeCompassOverlay,
         recordActivity: true,
       });
@@ -565,9 +636,11 @@ export function createApiRouter(
     '/agents/:agentId/pan-zoom',
     async (req: Request, res: Response) => {
       try {
+        const agentId = String(req.params.agentId);
+        engine.assertAgentAuthorized(agentId, extractAgentToken(req));
         const { heading, pitch, zoom } = CameraSchema.parse(req.body ?? {});
         const frame = await engine.panAndZoomAgent(
-          String(req.params.agentId),
+          agentId,
           heading,
           pitch,
           zoom
@@ -581,8 +654,10 @@ export function createApiRouter(
 
   router.post('/agents/:agentId/move', async (req: Request, res: Response) => {
     try {
+      const agentId = String(req.params.agentId);
+      engine.assertAgentAuthorized(agentId, extractAgentToken(req));
       const parsed = MoveSchema.parse(req.body ?? {});
-      const frame = await engine.moveAgent(String(req.params.agentId), {
+      const frame = await engine.moveAgent(agentId, {
         direction: parsed.direction,
         nodeId: parsed.nodeId ?? parsed.node_id,
       });
@@ -596,9 +671,9 @@ export function createApiRouter(
     '/agents/:agentId/return-to-start',
     async (req: Request, res: Response) => {
       try {
-        const frame = await engine.returnAgentToStart(
-          String(req.params.agentId)
-        );
+        const agentId = String(req.params.agentId);
+        engine.assertAgentAuthorized(agentId, extractAgentToken(req));
+        const frame = await engine.returnAgentToStart(agentId);
         res.json(frame);
       } catch (err) {
         handleError(res, err);
@@ -608,11 +683,13 @@ export function createApiRouter(
 
   router.post('/agents/:agentId/guess', (req: Request, res: Response) => {
     try {
+      const agentId = String(req.params.agentId);
+      engine.assertAgentAuthorized(agentId, extractAgentToken(req));
       const { latitude, longitude, reasoning, wager } = GuessSchema.parse(
         req.body ?? {}
       );
       const result = engine.submitAgentGuess(
-        String(req.params.agentId),
+        agentId,
         latitude,
         longitude,
         reasoning,
@@ -646,7 +723,7 @@ export function createApiRouter(
       res.status(501).json({ error: 'AgyRunner is not initialized' });
       return;
     }
-    const ctx = extractContext(req);
+    const ctx = getCtx(req);
     res.json(agyRunner.getStatus(ctx.roomCode));
   });
 
@@ -656,7 +733,10 @@ export function createApiRouter(
         res.status(501).json({ error: 'AgyRunner is not initialized' });
         return;
       }
-      const ctx = extractContext(req);
+      const ctx = getCtx(req);
+      if (sessionAuth && !ctx.tokenVerified) {
+        throw new Error('Valid session token required to refresh AI models.');
+      }
       const status = await agyRunner.refreshDiscoveredModels(ctx.roomCode);
       engine.notifyStateChanged(ctx.roomCode);
       res.json(status);
@@ -672,7 +752,14 @@ export function createApiRouter(
         return;
       }
       const parsed = AgyConfigSchema.parse(req.body ?? {});
-      const ctx = extractContext(req, parsed);
+      const ctx = getCtx(req, parsed);
+      engine.assertAgyAuthorized(
+        ctx.roomCode,
+        ctx.playerId,
+        ctx.tokenVerified,
+        'configure AI opponents',
+        Boolean(sessionAuth)
+      );
       if (parsed.selectedModels && parsed.selectedModels.length > 0) {
         engine.enableAiInLobbyRoom(ctx.roomCode);
       }
@@ -694,7 +781,14 @@ export function createApiRouter(
         return;
       }
       const parsed = AgyTriggerSchema.parse(req.body ?? {});
-      const ctx = extractContext(req, parsed);
+      const ctx = getCtx(req, parsed);
+      engine.assertAgyAuthorized(
+        ctx.roomCode,
+        ctx.playerId,
+        ctx.tokenVerified,
+        'summon AI opponents',
+        Boolean(sessionAuth)
+      );
       res.json(agyRunner.triggerCurrentRound(parsed.models, ctx.roomCode));
     } catch (err) {
       handleError(res, err);
@@ -702,14 +796,26 @@ export function createApiRouter(
   });
 
   router.post('/agy/stop', (req: Request, res: Response) => {
-    if (!agyRunner) {
-      res.status(501).json({ error: 'AgyRunner is not initialized' });
-      return;
+    try {
+      if (!agyRunner) {
+        res.status(501).json({ error: 'AgyRunner is not initialized' });
+        return;
+      }
+      const parsed = RoomActionSchema.parse(req.body ?? {});
+      const ctx = getCtx(req, parsed);
+      engine.assertAgyAuthorized(
+        ctx.roomCode,
+        ctx.playerId,
+        ctx.tokenVerified,
+        'stop AI opponents',
+        Boolean(sessionAuth)
+      );
+      res.json(
+        agyRunner.stopAllActiveRuns('Stopped by player', true, ctx.roomCode)
+      );
+    } catch (err) {
+      handleError(res, err);
     }
-    const bodyRoom =
-      typeof req.body?.roomCode === 'string' ? req.body.roomCode : undefined;
-    const ctx = extractContext(req, { roomCode: bodyRoom });
-    res.json(agyRunner.stopAllActiveRuns('Stopped by player', true, ctx.roomCode));
   });
 
   return router;

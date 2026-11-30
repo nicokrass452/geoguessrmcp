@@ -3,6 +3,7 @@ import type {
   CliProviderId,
   LocationMode,
   ModelEffortLevel,
+  PanoramaProviderChoice,
 } from '@geoguessr-mcp/shared';
 
 export const EFFORT_LABELS: Record<ModelEffortLevel, string> = {
@@ -306,17 +307,17 @@ export const LOCATION_META: Record<
   }
 > = {
   standard: {
-    title: 'Whole world',
+    title: 'Standard · Whole world',
     subtitle: 'Capitals, coastlines, streets & passes',
     dots: [[-74, 40.7], [-58.4, -34.6], [2.35, 48.86], [18.4, -33.9], [77.2, 28.6], [139.7, 35.7], [151.2, -33.9], [-21.9, 64.1]],
   },
   big_cities: {
-    title: 'Big cities',
+    title: 'Big Cities Only',
     subtitle: 'Dense streets, signs & transit',
     dots: [[-74, 40.7], [-118.2, 34], [-46.6, -23.5], [-0.1, 51.5], [31.2, 30], [72.9, 19.1], [121.5, 31.2], [139.7, 35.7], [103.8, 1.35]],
   },
   mountain_regions: {
-    title: 'Mountains',
+    title: 'Mountain Regions Only',
     subtitle: 'Alpine valleys, fjords & passes',
     dots: [[-106, 39.5], [-70, -33], [-72, -13.5], [10, 46.5], [7, 61.5], [86.9, 28], [74, 36], [170, -43.5]],
   },
@@ -386,27 +387,102 @@ export function formatOrdinalRank(rank: number): string {
   }
 }
 
-export const MCP_SNIPPET_STDIO = `{
+export interface UserPreferences {
+  humanName?: string;
+  provider?: PanoramaProviderChoice;
+  maxStepsPerRound?: number;
+  timeoutSec?: number;
+}
+
+const USER_PREFS_KEY = 'geoarena_user_prefs';
+
+export function getUserPreferences(): UserPreferences {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(USER_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    return {
+      humanName:
+        typeof parsed.humanName === 'string' && parsed.humanName.trim()
+          ? parsed.humanName.trim()
+          : undefined,
+      provider:
+        parsed.provider &&
+        ['auto', 'open', 'wikimedia', 'mapillary', 'google'].includes(
+          parsed.provider
+        )
+          ? parsed.provider
+          : undefined,
+      maxStepsPerRound:
+        typeof parsed.maxStepsPerRound === 'number' &&
+        parsed.maxStepsPerRound >= 2 &&
+        parsed.maxStepsPerRound <= 20
+          ? parsed.maxStepsPerRound
+          : undefined,
+      timeoutSec:
+        typeof parsed.timeoutSec === 'number' &&
+        parsed.timeoutSec >= 30 &&
+        parsed.timeoutSec <= 300
+          ? parsed.timeoutSec
+          : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function saveUserPreferences(patch: Partial<UserPreferences>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const next = { ...getUserPreferences(), ...patch };
+    window.localStorage.setItem(USER_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function buildMcpSnippetStdio(roomCode?: string | null): string {
+  const origin =
+    typeof window !== 'undefined' && window.location.port === '5173'
+      ? 'http://127.0.0.1:3001'
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : 'http://127.0.0.1:3001';
+  const extraArgs =
+    roomCode && roomCode !== 'ARENA1' && roomCode !== 'DEFAULT'
+      ? `,\n        "--room-code", "${roomCode}"`
+      : '';
+  return `{
   "mcpServers": {
     "geoguessr-arena": {
       "command": "node",
       "args": [
-        "C:/Users/CP/.gemini/antigravity/scratch/geoguessr-mcp/mcp-server/dist/index.js",
+        "<path-to-geoguessr-mcp>/mcp-server/dist/index.js",
         "--transport", "stdio",
-        "--backend-url", "http://localhost:3001",
-        "--agent-name", "Antigravity"
+        "--backend-url", "${origin}",
+        "--agent-name", "Antigravity"${extraArgs}
       ]
     }
   }
 }`;
+}
 
-export const MCP_SNIPPET_HTTP = `# 1. Start Streamable HTTP + SSE bridge (port 3002):
+export function buildMcpSnippetHttp(roomCode?: string | null): string {
+  const roomSuffix =
+    roomCode && roomCode !== 'ARENA1' && roomCode !== 'DEFAULT'
+      ? `&roomCode=${encodeURIComponent(roomCode)}`
+      : '';
+  return `# 1. Start Streamable HTTP + SSE bridge (loopback port 3002):
 npm run mcp:http
 
-# 2a. Antigravity remote Streamable HTTP mcp_config.json:
-{ "mcpServers": { "geoguessr": { "url": "http://localhost:3002/mcp?agentName=Antigravity" } } }
+# 2a. Local Streamable HTTP mcp_config.json:
+{ "mcpServers": { "geoguessr": { "url": "http://127.0.0.1:3002/mcp?agentName=Antigravity${roomSuffix}" } } }
 
-# 2b. ChatGPT / ChatGPT Work (expose via HTTPS tunnel):
-cloudflared tunnel --url http://localhost:3002
-# Then add Developer Mode connector URL:
-https://<tunnel-url>.trycloudflare.com/mcp?agentName=ChatGPT`;
+# 2b. Remote HTTPS tunnel (always protect with MCP_AUTH_TOKEN):
+MCP_AUTH_TOKEN="your-secret" npm run mcp:http
+cloudflared tunnel --url http://127.0.0.1:3002`;
+}
+
+export const MCP_SNIPPET_STDIO = buildMcpSnippetStdio();
+export const MCP_SNIPPET_HTTP = buildMcpSnippetHttp();

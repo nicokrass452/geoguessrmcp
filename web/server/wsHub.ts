@@ -6,6 +6,7 @@ import type {
   RoundSummary,
   WsServerMessage,
 } from '@geoguessr-mcp/shared';
+import { isTrustedOrigin } from './sessionAuth.js';
 
 export interface ConnectedUiMeta {
   roomCode: string;
@@ -41,14 +42,32 @@ export class WsHub {
     wss: WebSocketServer,
     onUiHello?: (ws: WebSocket, meta: ConnectedUiMeta) => void,
     verifySessionToken?: (token: string) => string | null,
-    isTokenBoundPlayer?: (roomCode: string, playerId: string) => boolean
+    isTokenBoundPlayer?: (roomCode: string, playerId: string) => boolean,
+    opts?: {
+      allowedOrigins?: string[];
+      extractProtocolToken?: (
+        header: string | string[] | undefined
+      ) => string | undefined;
+      verifyAgentToken?: (agentId: string, token?: string) => boolean;
+    }
   ): void {
     wss.on('connection', (socket: WebSocket, req: IncomingMessage) => {
+      const origin =
+        typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      if (!isTrustedOrigin(origin, req.headers.host, opts?.allowedOrigins)) {
+        socket.close(4003, 'Untrusted origin');
+        return;
+      }
+
       const url = new URL(req.url || '/ws', 'http://localhost');
       const role = url.searchParams.get('role') === 'agent' ? 'agent' : 'ui';
       const rawRoom = (url.searchParams.get('roomCode') || '').trim().toUpperCase();
       const roomCode = rawRoom || 'DEFAULT';
-      const sessionToken = (url.searchParams.get('sessionToken') || '').trim();
+      const protoToken = opts?.extractProtocolToken?.(
+        req.headers['sec-websocket-protocol']
+      );
+      const queryToken = (url.searchParams.get('sessionToken') || '').trim();
+      const sessionToken = protoToken || queryToken;
       const verifiedPlayerId =
         sessionToken && verifySessionToken
           ? verifySessionToken(sessionToken)
@@ -65,6 +84,16 @@ export class WsHub {
       const playerId = verifiedPlayerId || rawPlayerId || 'human';
       const playerName = (url.searchParams.get('playerName') || '').trim() || undefined;
       const agentId = (url.searchParams.get('agentId') || '').trim() || undefined;
+      if (role === 'agent' && agentId && opts?.verifyAgentToken) {
+        const rawAgentToken =
+          typeof req.headers['x-agent-token'] === 'string'
+            ? req.headers['x-agent-token'].trim()
+            : undefined;
+        if (!opts.verifyAgentToken(agentId, rawAgentToken)) {
+          socket.close(4003, 'Valid agent token required');
+          return;
+        }
+      }
 
       const client: ConnectedClient = {
         socket,
@@ -121,6 +150,20 @@ export class WsHub {
     return activeIds.size + unnamedCount;
   }
 
+  public hasOpenUiSocket(roomCode: string, playerId?: string): boolean {
+    for (const c of this.clients) {
+      if (
+        c.role === 'ui' &&
+        c.socket.readyState === WebSocket.OPEN &&
+        this.clientMatchesRoom(c, roomCode, roomCode === 'ARENA1') &&
+        (!playerId || c.playerId === playerId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public sendTo(socket: WebSocket, message: WsServerMessage): void {
     if (socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(message));
@@ -139,10 +182,10 @@ export class WsHub {
   private clientMatchesRoom(
     client: ConnectedClient,
     roomCode: string,
-    isActiveRoom: boolean
+    _isActiveRoom: boolean
   ): boolean {
     if (client.roomCode === roomCode) return true;
-    if (client.roomCode === 'DEFAULT' && isActiveRoom) return true;
+    if (client.roomCode === 'DEFAULT' && roomCode === 'ARENA1') return true;
     return false;
   }
 

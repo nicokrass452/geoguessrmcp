@@ -28,6 +28,7 @@ import {
   type PlayerGuess,
   type PlayerInfo,
   type PublicGameState,
+  type RegisteredAgentInfo,
   type RoundPlayerScore,
   type RoundStatus,
   type RoundSummary,
@@ -75,6 +76,7 @@ interface MutablePlayerState {
   isHuman: boolean;
   isHost?: boolean;
   tokenBound?: boolean;
+  agentToken?: string;
   model?: string;
   transport?: string;
   color: string;
@@ -149,6 +151,7 @@ export interface EngineLifecycleHooks {
   onRoundStarted?: (roundNumber: number, roomCode: string) => void;
   onRoundEnded?: (roundNumber: number, roomCode: string) => void;
   onMatchReset?: (roomCode: string) => void;
+  onRoomPruned?: (roomCode: string) => void;
   getAgyStatus?: (roomCode?: string) => AgyRunnerStatus;
 }
 
@@ -174,6 +177,21 @@ export interface MatchSetupOptions {
 }
 
 const HEARTBEAT_TTL_MS = 18_000;
+const MAX_ACTIVE_ROOMS = 200;
+const MAX_VIEWPORT_CACHE = 32;
+
+function generateAgentToken(): string {
+  return `agt_${crypto.randomBytes(24).toString('hex')}`;
+}
+
+export function sanitizeDisplayName(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw || '')
+    .replace(/[\u0000-\u001f\u007f<>`{}[\]\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  return cleaned || fallback;
+}
 
 interface HeartbeatRecord {
   transport: string;
@@ -199,6 +217,7 @@ export class GameEngine {
 
   private readonly rooms = new Map<string, RoomRuntime>();
   private readonly agentToRoom = new Map<string, string>();
+  private readonly viewportCache = new Map<string, Buffer>();
   private activeRoomCode = 'ARENA1';
   private lifecycleHooks: EngineLifecycleHooks = {};
 
@@ -293,6 +312,7 @@ export class GameEngine {
         }
       }
       this.rooms.delete(code);
+      this.lifecycleHooks.onRoomPruned?.(code);
     }
   }
 
@@ -512,7 +532,7 @@ export class GameEngine {
 
     return {
       id: playerId,
-      name: playerName.trim() || 'You (Player)',
+      name: sanitizeDisplayName(playerName, 'You (Player)'),
       isHuman: true,
       isHost,
       tokenBound,
@@ -710,8 +730,70 @@ export class GameEngine {
       }
       return;
     }
-    if (callerId && callerId !== room.hostPlayerId) {
+    const effectiveCaller = callerId?.trim() || 'human';
+    if (effectiveCaller !== room.hostPlayerId) {
       throw new Error(`Only the room host can ${actionLabel}.`);
+    }
+  }
+
+  public assertAgyAuthorized(
+    roomCode: string | undefined,
+    callerId: string | undefined,
+    tokenVerified: boolean | undefined,
+    actionLabel = 'manage AI opponents',
+    requireVerifiedSession = true
+  ): void {
+    if (requireVerifiedSession && !tokenVerified) {
+      throw new Error(`Valid session token required to ${actionLabel}.`);
+    }
+    const room = this.resolveRoom(roomCode, callerId);
+    const anyConnectedHuman = Array.from(room.humans.values()).some(
+      (h) => h.connected
+    );
+    if (!anyConnectedHuman) return;
+    // Allow unowned boot ARENA1 room before a real host binds to it
+    if (
+      room.roomCode === 'ARENA1' &&
+      !room.creatorTokenBound &&
+      room.hostPlayerId === 'human' &&
+      !this.wsHub.hasOpenUiSocket('ARENA1', 'human')
+    ) {
+      return;
+    }
+    this.assertHostAuthorized(room, callerId, tokenVerified, actionLabel);
+  }
+
+  private verifyAgentTokenMatch(
+    agent: MutablePlayerState,
+    providedToken: string | undefined
+  ): boolean {
+    if (!agent.agentToken) return true;
+    const clean = providedToken?.trim();
+    if (!clean) return false;
+    const a = Buffer.from(clean, 'utf8');
+    const b = Buffer.from(agent.agentToken, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  public verifyAgentTokenOrAllowUnregistered(
+    agentId: string,
+    providedToken?: string
+  ): boolean {
+    const found = this.findAgentRoom(agentId);
+    if (!found) {
+      return !agentId.startsWith('agy_');
+    }
+    return this.verifyAgentTokenMatch(found.agent, providedToken);
+  }
+
+  public assertAgentAuthorized(
+    agentId: string,
+    providedToken: string | undefined
+  ): void {
+    const { agent } = this.requireAgentWithRoom(agentId);
+    if (!this.verifyAgentTokenMatch(agent, providedToken)) {
+      throw new Error('Valid agent token required.');
     }
   }
 
@@ -721,6 +803,12 @@ export class GameEngine {
     state: PublicGameState;
   }> {
     this.pruneIdleRooms();
+    if (this.rooms.size >= MAX_ACTIVE_ROOMS) {
+      this.pruneIdleRooms(60 * 1000);
+    }
+    if (this.rooms.size >= MAX_ACTIVE_ROOMS) {
+      throw new Error('Too many active rooms on server. Try again shortly.');
+    }
     let code = opts.roomCode?.trim().toUpperCase() || '';
     if (!code || code === 'DEFAULT' || this.rooms.has(code)) {
       do {
@@ -757,7 +845,7 @@ export class GameEngine {
     const playerId =
       opts.playerId?.trim() ||
       `player_${crypto.randomBytes(3).toString('hex')}`;
-    const playerName = opts.playerName?.trim() || 'Player';
+    const playerName = sanitizeDisplayName(opts.playerName, 'Player');
 
     this.assertPlayerAuthorized(
       room,
@@ -833,7 +921,9 @@ export class GameEngine {
     );
 
     room.lastActivityAt = Date.now();
-    this.activeRoomCode = room.roomCode;
+    if (room.mode !== 'pvp') {
+      this.activeRoomCode = room.roomCode;
+    }
     if (room.matchStatus === 'lobby') {
       room.matchStatus = 'active';
       await this.setupRound(room, 1);
@@ -896,7 +986,10 @@ export class GameEngine {
     const anyConnectedHuman = Array.from(room.humans.values()).some(
       (h) => h.connected
     );
-    if (!anyConnectedHuman && room.mode !== 'spectator') {
+    if (!anyConnectedHuman && room.humans.size > 0) {
+      this.stopRoomTimer(room);
+      this.lifecycleHooks.onMatchReset?.(room.roomCode);
+    } else if (!anyConnectedHuman && room.mode !== 'spectator') {
       this.stopRoomTimer(room);
       this.lifecycleHooks.onMatchReset?.(room.roomCode);
     } else {
@@ -909,27 +1002,61 @@ export class GameEngine {
 
   public async startNewMatch(opts: MatchSetupOptions): Promise<PublicGameState> {
     const requestedCode = opts.roomCode?.trim().toUpperCase();
-    const code =
+    let code =
       requestedCode && requestedCode !== 'DEFAULT'
         ? requestedCode
         : 'ARENA1';
 
+    // Isolate concurrent browser tabs starting matches without an explicit roomCode
+    // when ARENA1 already has an active open UI socket owned by another player.
+    if (
+      (!requestedCode || requestedCode === 'DEFAULT') &&
+      opts.tokenVerified &&
+      opts.playerId
+    ) {
+      const arena1 = this.rooms.get('ARENA1');
+      if (
+        arena1 &&
+        arena1.hostPlayerId &&
+        arena1.hostPlayerId !== opts.playerId.trim() &&
+        this.wsHub.hasOpenUiSocket('ARENA1', arena1.hostPlayerId)
+      ) {
+        do {
+          code = generateRoomCode();
+        } while (this.rooms.has(code));
+      }
+    }
+
     const existing = this.rooms.get(code);
+    const preservedPeers: MutablePlayerState[] = [];
     if (existing) {
       const anyConnectedHuman = Array.from(existing.humans.values()).some(
         (h) => h.connected
       );
-      if (
-        (existing.mode === 'pvp' || existing.mode === 'pvp_ai') &&
-        existing.hostPlayerId &&
-        anyConnectedHuman
-      ) {
+      const enforceExistingHostAuth =
+        code !== 'ARENA1'
+          ? Boolean(existing.hostPlayerId && anyConnectedHuman)
+          : Boolean(
+              existing.hostPlayerId &&
+                anyConnectedHuman &&
+                (existing.mode === 'pvp' || existing.mode === 'pvp_ai')
+            );
+      if (enforceExistingHostAuth) {
         this.assertHostAuthorized(
           existing,
           opts.playerId?.trim(),
           opts.tokenVerified,
           'restart the match'
         );
+      }
+      const nextMode: GameMode = opts.mode ?? existing.mode;
+      if (nextMode === 'pvp' || nextMode === 'pvp_ai') {
+        const nextHostId = opts.playerId?.trim() || existing.hostPlayerId || 'human';
+        for (const h of existing.humans.values()) {
+          if (h.connected && h.id !== nextHostId) {
+            preservedPeers.push(h);
+          }
+        }
       }
       this.stopRoomTimer(existing);
       for (const agId of existing.agents.keys()) {
@@ -959,7 +1086,10 @@ export class GameEngine {
       opts.provider ?? existing?.providerChoice ?? this.config.defaultProvider;
 
     const hostId = opts.playerId?.trim() || 'human';
-    const hostName = opts.humanName?.trim() || 'You (Player)';
+    const hostName = sanitizeDisplayName(
+      opts.humanName ?? existing?.humans.get(hostId)?.name,
+      'You (Player)'
+    );
     const autoStart = opts.autoStart ?? true;
 
     const locations = this.panoramas.pickRandomLocations(
@@ -978,11 +1108,18 @@ export class GameEngine {
       locationMode,
     });
 
+    const preserveExistingCreator =
+      Boolean(existing) &&
+      (code !== 'ARENA1' || existing?.creatorPlayerId === hostId);
     const room: RoomRuntime = {
       roomCode: code,
       matchId: `match_${crypto.randomBytes(4).toString('hex')}`,
-      creatorPlayerId: hostId,
-      creatorTokenBound: Boolean(opts.tokenVerified),
+      creatorPlayerId: preserveExistingCreator
+        ? existing!.creatorPlayerId ?? hostId
+        : hostId,
+      creatorTokenBound:
+        Boolean(opts.tokenVerified) ||
+        (preserveExistingCreator && Boolean(existing?.creatorTokenBound)),
       hostPlayerId: hostId,
       matchStatus: autoStart ? 'active' : 'lobby',
       mode,
@@ -1009,16 +1146,31 @@ export class GameEngine {
     };
 
     this.rooms.set(code, room);
-    this.activeRoomCode = code;
+    if (code === 'ARENA1' || (autoStart && mode !== 'pvp')) {
+      this.activeRoomCode = code;
+    }
 
     const hostHuman = this.createHumanState(
       room,
       hostId,
       hostName,
       true,
-      Boolean(opts.tokenVerified)
+      Boolean(opts.tokenVerified) ||
+        Boolean(existing?.humans.get(hostId)?.tokenBound)
     );
     room.humans.set(hostId, hostHuman);
+
+    for (const peer of preservedPeers) {
+      const carried = this.createHumanState(
+        room,
+        peer.id,
+        peer.name,
+        false,
+        Boolean(peer.tokenBound)
+      );
+      carried.color = peer.color;
+      room.humans.set(carried.id, carried);
+    }
 
     this.lifecycleHooks.onRoomConfigured?.(code, {
       mode: room.mode,
@@ -1039,8 +1191,10 @@ export class GameEngine {
       'system',
       'Match Referee',
       '#64748b',
-      'match_start',
-      `Started ${room.totalRounds}-round ${room.mode.toUpperCase()} match (${room.locationMode}${room.bettingEnabled ? ', betting on' : ''})`
+      autoStart ? 'match_start' : 'room_setup',
+      autoStart
+        ? `Started ${room.totalRounds}-round ${room.mode.toUpperCase()} match (${room.locationMode}${room.bettingEnabled ? ', betting on' : ''})`
+        : `Configured ${room.totalRounds}-round ${room.mode.toUpperCase()} lobby (${room.locationMode}${room.bettingEnabled ? ', betting on' : ''})`
     );
     this.broadcastRoomStateSync(room);
     return this.getPublicState(room.roomCode, hostId);
@@ -1294,6 +1448,9 @@ export class GameEngine {
   ): HumanPlayerView {
     const humanNode = this.getInternalNode(room, h.currentOpaqueNodeId);
     const panoramaUrl = `/api/panoramas/${room.currentRound.roundId}/${h.currentOpaqueNodeId}/equirectangular.jpg`;
+    const exposeMapillaryId =
+      room.currentRound.status === 'round_over' ||
+      this.config.allowClientMapillaryId;
     return {
       id: h.id,
       name: h.name,
@@ -1313,8 +1470,11 @@ export class GameEngine {
       totalScore: h.totalScore,
       chips: h.chips,
       currentWager: h.currentWager,
+      hasWagered: h.currentWager !== null && h.currentWager > 0,
       stepCount: h.stepCount,
-      mapillaryImageId: humanNode.mapillaryImageId,
+      mapillaryImageId: exposeMapillaryId
+        ? humanNode.mapillaryImageId
+        : undefined,
       panoramaUrl,
     };
   }
@@ -1411,10 +1571,19 @@ export class GameEngine {
               room.currentRound.status === 'active' &&
               h.id !== primaryHuman.id
             ) {
-              return { ...view, myGuess: null };
+              return { ...view, myGuess: null, currentWager: null };
             }
             return view;
           });
+
+    const agentsViews = Array.from(room.agents.values()).map((a) => {
+      const info = this.toPlayerInfo(a);
+      info.hasWagered = a.currentWager !== null && a.currentWager > 0;
+      if (room.currentRound.status === 'active' && room.mode !== 'spectator') {
+        return { ...info, currentWager: null };
+      }
+      return info;
+    });
 
     return {
       matchId: room.matchId,
@@ -1434,9 +1603,7 @@ export class GameEngine {
       timeRemainingSec: room.timeRemainingSec,
       human: this.toHumanPlayerView(room, primaryHuman),
       humans: humansViews,
-      agents: Array.from(room.agents.values()).map((a) =>
-        this.toPlayerInfo(a)
-      ),
+      agents: agentsViews,
       activityFeed: room.activityFeed.slice(0, 60),
       roundSummary:
         room.currentRound.status === 'round_over'
@@ -1468,31 +1635,35 @@ export class GameEngine {
     const { room, agent } = this.requireAgentWithRoom(agentId);
     this.lastMcpActivityAt = Date.now();
 
+    const isActiveRound = room.currentRound.status === 'active';
     const humanPlayers: AgentGameState['players'] =
       room.mode === 'spectator'
         ? []
-        : Array.from(room.humans.values()).map((h) => ({
+        : Array.from(room.humans.values()).map((h, idx) => ({
             id: h.id,
-            name: h.name,
+            name: `Human Player ${idx + 1}`,
             isHuman: true,
             status: h.hasGuessed ? 'guessed' : 'exploring',
             hasGuessed: h.hasGuessed,
             totalScore: h.totalScore,
             chips: h.chips,
-            currentWager: h.currentWager,
+            currentWager: isActiveRound ? null : h.currentWager,
+            hasWagered: h.currentWager !== null && h.currentWager > 0,
           }));
 
     const players: AgentGameState['players'] = [
       ...humanPlayers,
       ...Array.from(room.agents.values()).map((a) => ({
         id: a.id,
-        name: a.name,
+        name: sanitizeDisplayName(a.name, 'AI Explorer'),
         isHuman: false,
         status: a.status,
         hasGuessed: a.hasGuessed,
         totalScore: a.totalScore,
         chips: a.chips,
-        currentWager: a.currentWager,
+        currentWager:
+          isActiveRound && a.id !== agent.id ? null : a.currentWager,
+        hasWagered: a.currentWager !== null && a.currentWager > 0,
       })),
     ];
 
@@ -1536,11 +1707,12 @@ export class GameEngine {
 
   public registerAgent(opts: {
     agentId?: string;
+    agentToken?: string;
     name: string;
     model?: string;
     transport?: string;
     roomCode?: string;
-  }): PlayerInfo {
+  }): RegisteredAgentInfo {
     const room = this.resolveRoom(opts.roomCode);
     this.lastMcpActivityAt = Date.now();
 
@@ -1550,13 +1722,19 @@ export class GameEngine {
       );
     }
 
-    const cleanName = opts.name.trim() || 'AI Explorer';
+    const cleanName = sanitizeDisplayName(opts.name, 'AI Explorer');
     const cleanTransport = opts.transport?.trim() || 'stdio';
     const existingById = opts.agentId
       ? room.agents.get(opts.agentId)
       : undefined;
 
     if (existingById) {
+      if (!this.verifyAgentTokenMatch(existingById, opts.agentToken)) {
+        throw new Error('Valid agent token required to reconnect this agentId.');
+      }
+      if (!existingById.agentToken) {
+        existingById.agentToken = generateAgentToken();
+      }
       existingById.name = cleanName;
       existingById.model = opts.model || existingById.model;
       existingById.transport = cleanTransport;
@@ -1576,7 +1754,10 @@ export class GameEngine {
       );
       this.broadcastRoomStateSync(room);
       this.broadcastMcpStatusIfChanged();
-      return this.toPlayerInfo(existingById);
+      return {
+        ...this.toPlayerInfo(existingById),
+        agentToken: existingById.agentToken,
+      };
     }
 
     const activeAgents = Array.from(room.agents.values()).filter(
@@ -1591,6 +1772,7 @@ export class GameEngine {
     const id =
       opts.agentId?.trim() ||
       `agent_${crypto.randomBytes(3).toString('hex')}`;
+    const agentToken = generateAgentToken();
     const color = AGENT_COLORS[room.colorCursor % AGENT_COLORS.length];
     room.colorCursor += 1;
 
@@ -1599,6 +1781,7 @@ export class GameEngine {
       id,
       name: cleanName,
       isHuman: false,
+      agentToken,
       model: opts.model || 'external-mcp',
       transport: cleanTransport,
       color,
@@ -1633,7 +1816,10 @@ export class GameEngine {
     );
     this.broadcastRoomStateSync(room);
     this.broadcastMcpStatusIfChanged();
-    return this.toPlayerInfo(agent);
+    return {
+      ...this.toPlayerInfo(agent),
+      agentToken,
+    };
   }
 
   public enableAiInLobbyRoom(roomCode?: string): void {
@@ -1650,11 +1836,14 @@ export class GameEngine {
     model: string;
     maxExplorationCalls: number;
     roomCode?: string;
-  }): PlayerInfo {
+  }): RegisteredAgentInfo {
     const room = this.resolveRoom(opts.roomCode);
     const existing = room.agents.get(opts.agentId);
     if (existing) {
-      existing.name = opts.name;
+      if (!existing.agentToken) {
+        existing.agentToken = generateAgentToken();
+      }
+      existing.name = sanitizeDisplayName(opts.name, 'AI Explorer');
       existing.model = opts.model;
       existing.transport = 'stdio';
       existing.managed = true;
@@ -1662,9 +1851,13 @@ export class GameEngine {
       existing.maxExplorationCalls = opts.maxExplorationCalls;
       existing.status = existing.hasGuessed ? 'guessed' : 'exploring';
       this.agentToRoom.set(opts.agentId, room.roomCode);
-      return this.toPlayerInfo(existing);
+      return {
+        ...this.toPlayerInfo(existing),
+        agentToken: existing.agentToken,
+      };
     }
 
+    const agentToken = generateAgentToken();
     const color = AGENT_COLORS[room.colorCursor % AGENT_COLORS.length];
     room.colorCursor += 1;
     const spawnOpaqueId = room.currentRound?.spawnOpaqueId || 'node_0';
@@ -1673,8 +1866,9 @@ export class GameEngine {
       : null;
     const agent: MutablePlayerState = {
       id: opts.agentId,
-      name: opts.name,
+      name: sanitizeDisplayName(opts.name, 'AI Explorer'),
       isHuman: false,
+      agentToken,
       model: opts.model,
       transport: 'stdio',
       color,
@@ -1707,7 +1901,10 @@ export class GameEngine {
       `Auto-AI registered (${agent.model}, max ${opts.maxExplorationCalls} steps)`
     );
     this.broadcastRoomStateSync(room);
-    return this.toPlayerInfo(agent);
+    return {
+      ...this.toPlayerInfo(agent),
+      agentToken,
+    };
   }
 
   private findAgentRoom(agentId: string): {
@@ -1870,6 +2067,30 @@ export class GameEngine {
     agent.explorationCalls += 1;
   }
 
+  private async renderCachedAgentViewport(
+    room: RoomRuntime,
+    agent: MutablePlayerState,
+    includeCompassOverlay: boolean
+  ): Promise<Buffer> {
+    const key = `${room.currentRound.roundId}:${agent.id}:${agent.frameVersion}:${includeCompassOverlay ? 1 : 0}`;
+    const cached = this.viewportCache.get(key);
+    if (cached) return cached;
+
+    const node = this.getInternalNode(room, agent.currentOpaqueNodeId);
+    const jpegBuf = await this.panoramas.renderAgentViewport(
+      room.currentRound.scene.location,
+      node,
+      agent.camera,
+      { includeCompassOverlay }
+    );
+    if (this.viewportCache.size >= MAX_VIEWPORT_CACHE) {
+      const oldest = this.viewportCache.keys().next().value;
+      if (oldest) this.viewportCache.delete(oldest);
+    }
+    this.viewportCache.set(key, jpegBuf);
+    return jpegBuf;
+  }
+
   public async getAgentFrame(
     agentId: string,
     opts?: { includeCompassOverlay?: boolean; recordActivity?: boolean }
@@ -1878,12 +2099,10 @@ export class GameEngine {
     if (opts?.recordActivity) {
       this.consumeExplorationStep(agent);
     }
-    const node = this.getInternalNode(room, agent.currentOpaqueNodeId);
-    const jpegBuf = await this.panoramas.renderAgentViewport(
-      room.currentRound.scene.location,
-      node,
-      agent.camera,
-      { includeCompassOverlay: opts?.includeCompassOverlay }
+    const jpegBuf = await this.renderCachedAgentViewport(
+      room,
+      agent,
+      Boolean(opts?.includeCompassOverlay)
     );
 
     if (opts?.recordActivity) {
@@ -1934,13 +2153,12 @@ export class GameEngine {
 
   public async renderAgentViewportJpeg(agentId: string): Promise<Buffer> {
     const { room, agent } = this.requireAgentWithRoom(agentId);
-    const node = this.getInternalNode(room, agent.currentOpaqueNodeId);
-    return this.panoramas.renderAgentViewport(
-      room.currentRound.scene.location,
-      node,
-      agent.camera,
-      { includeCompassOverlay: true }
-    );
+    if (room.currentRound.status === 'active' && room.mode !== 'spectator') {
+      throw new Error(
+        'Live AI POV is only available in Spectator mode or after the round ends.'
+      );
+    }
+    return this.renderCachedAgentViewport(room, agent, true);
   }
 
   public async panAndZoomAgent(
@@ -2302,6 +2520,43 @@ export class GameEngine {
     const spawnNode = this.getInternalNode(room, room.currentRound.spawnOpaqueId);
     human.currentOpaqueNodeId = room.currentRound.spawnOpaqueId;
     human.camera = clampCamera(spawnNode.initialHeading, 0, 0);
+    this.broadcastRoomStateSync(room);
+    return this.getPublicState(room.roomCode, human.id);
+  }
+
+  public updateHumanProfile(
+    name: string,
+    opts?: {
+      roomCode?: string;
+      playerId?: string;
+      tokenVerified?: boolean;
+    }
+  ): PublicGameState {
+    const room = this.resolveRoom(opts?.roomCode, opts?.playerId);
+    this.assertPlayerAuthorized(
+      room,
+      opts?.playerId,
+      opts?.tokenVerified,
+      'update player profile'
+    );
+    const target = this.peekHumanInRoom(room, opts?.playerId);
+    if (target) {
+      this.assertPlayerAuthorized(
+        room,
+        target.id,
+        opts?.tokenVerified,
+        'update player profile'
+      );
+    } else if (
+      (room.mode === 'pvp' || room.mode === 'pvp_ai') &&
+      this.isTokenBoundPlayer(room.roomCode, opts?.playerId) &&
+      !opts?.tokenVerified
+    ) {
+      throw new Error('Valid session token required to update player profile.');
+    }
+    const human = this.ensureHumanInRoom(room, opts?.playerId);
+    human.name = sanitizeDisplayName(name, human.name || 'Player');
+    room.lastActivityAt = Date.now();
     this.broadcastRoomStateSync(room);
     return this.getPublicState(room.roomCode, human.id);
   }

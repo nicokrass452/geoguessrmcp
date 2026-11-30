@@ -31,6 +31,7 @@ interface AgentHudProps {
   agents: PlayerInfo[];
   humans?: HumanPlayerView[];
   selfPlayerId?: string;
+  isHost?: boolean;
   isSpectator?: boolean;
   showAiControls?: boolean;
   activityFeed: ActivityEvent[];
@@ -44,6 +45,7 @@ export function AgentHud({
   agents,
   humans = [],
   selfPlayerId,
+  isHost = true,
   isSpectator = false,
   showAiControls = true,
   activityFeed,
@@ -52,11 +54,15 @@ export function AgentHud({
   onOpenDeveloper,
   onError,
 }: AgentHudProps) {
+  const [collapsed, setCollapsed] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [agyBusy, setAgyBusy] = useState(false);
   const [watchedAgentId, setWatchedAgentId] = useState<string | null>(null);
 
-  const watchedAgent = agents.find((a) => a.id === watchedAgentId) ?? null;
+  const canWatchPov = isSpectator || roundStatus === 'round_over';
+  const watchedAgent = canWatchPov
+    ? agents.find((a) => a.id === watchedAgentId) ?? null
+    : null;
   const runningCount = agyRunner?.runs.filter((r) => r.running).length ?? 0;
 
   const toggleModel = async (modelId: string) => {
@@ -137,10 +143,34 @@ export function AgentHud({
         return 0;
       });
 
+  const totalRosterCount = orderedHumans.length + agents.length;
+
   return (
-    <aside className="absolute top-[76px] left-4 z-30 flex w-[256px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-210px)] flex-col overflow-hidden geo-glass shadow-2xl">
-      {/* Simple "Who has guessed" list */}
-      <div className="p-2.5 space-y-0.5 overflow-y-auto custom-scrollbar">
+    <aside className="absolute top-[76px] left-3 sm:left-4 z-30 flex w-[256px] max-w-[calc(100vw-24px)] max-h-[calc(100vh-210px)] flex-col overflow-hidden geo-glass shadow-2xl select-none">
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? 'Expand players panel' : 'Collapse players panel'}
+        onClick={() => setCollapsed((v) => !v)}
+        className="flex w-full items-center justify-between border-b border-white/10 px-3.5 py-2 text-xs font-semibold text-[#a3a9b8] hover:bg-white/[0.04] hover:text-white transition"
+      >
+        <span className="flex items-center gap-1.5">
+          <span>Players ({totalRosterCount})</span>
+          {runningCount > 0 && (
+            <Loader2 className="h-3 w-3 animate-spin text-[#ff7a2f]" />
+          )}
+        </span>
+        {collapsed ? (
+          <ChevronDown className="h-3.5 w-3.5" />
+        ) : (
+          <ChevronUp className="h-3.5 w-3.5" />
+        )}
+      </button>
+
+      {!collapsed && (
+        <>
+          {/* Simple "Who has guessed" list */}
+          <div className="p-2.5 space-y-0.5 overflow-y-auto custom-scrollbar">
         {orderedHumans.map((h) => {
           const isSelf = h.id === selfPlayerId;
           return (
@@ -187,6 +217,7 @@ export function AgentHud({
                 providerShort: 'MCP',
               };
           const showRetry =
+            isHost &&
             Boolean(run) &&
             (run?.lastStatus === 'timeout' || run?.lastStatus === 'error') &&
             !agent.hasGuessed &&
@@ -273,7 +304,7 @@ export function AgentHud({
 
           {debugOpen && (
             <div className="max-h-[340px] overflow-y-auto custom-scrollbar border-t border-white/10 bg-[#0b0d14]/70 p-3 space-y-3 text-xs">
-              {agyRunner && (
+              {agyRunner && isHost && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[12px] text-[#8a91a3]">
@@ -356,6 +387,8 @@ export function AgentHud({
                             <option value={5}>5 moves</option>
                             <option value={8}>8 moves</option>
                             <option value={12}>12 moves</option>
+                            <option value={15}>15 moves</option>
+                            <option value={20}>20 moves</option>
                           </select>
                           <select
                             aria-label="Timeout per round"
@@ -371,6 +404,7 @@ export function AgentHud({
                             <option value={60}>60s</option>
                             <option value={120}>120s</option>
                             <option value={180}>180s</option>
+                            <option value={240}>240s</option>
                           </select>
                         </div>
 
@@ -405,6 +439,11 @@ export function AgentHud({
                   )}
                 </div>
               )}
+              {agyRunner && !isHost && (
+                <div className="text-[11px] text-[#8a91a3]">
+                  AI opponents are managed by the room host.
+                </div>
+              )}
 
               {/* Telemetry & POV toggles */}
               {agents.length > 0 && (
@@ -413,7 +452,12 @@ export function AgentHud({
                     Camera &amp; Calls
                   </div>
                   {agents.map((agent) => {
-                    const isWatching = watchedAgentId === agent.id;
+                    const isWatching = canWatchPov && watchedAgentId === agent.id;
+                    const povLabel = !canWatchPov
+                      ? 'Live AI POV hidden during active round'
+                      : isWatching
+                        ? `Hide ${agent.name} POV`
+                        : `Watch ${agent.name} POV`;
                     return (
                       <div
                         key={agent.id}
@@ -434,13 +478,15 @@ export function AgentHud({
                         </div>
                         <button
                           type="button"
+                          disabled={!canWatchPov}
+                          aria-label={povLabel}
                           onClick={() =>
                             setWatchedAgentId((cur) =>
                               cur === agent.id ? null : agent.id
                             )
                           }
-                          title={isWatching ? 'Hide POV' : 'Watch POV'}
-                          className={`rounded-lg border p-1 transition ${
+                          title={povLabel}
+                          className={`rounded-lg border p-1 transition disabled:opacity-40 ${
                             isWatching
                               ? 'border-[#ff7a2f] bg-[#ff7a2f]/20 text-[#ff7a2f]'
                               : 'border-white/10 bg-[#11141c] text-[#8a91a3] hover:text-white'
@@ -502,7 +548,7 @@ export function AgentHud({
                     No activity yet.
                   </div>
                 ) : (
-                  <div className="space-y-1 max-h-28 overflow-y-auto custom-scrollbar">
+                  <div className="space-y-1 max-h-28 overflow-y-auto custom-scrollbar select-text">
                     {activityFeed.slice(0, 12).map((evt) => (
                       <div
                         key={evt.id}
@@ -520,6 +566,8 @@ export function AgentHud({
             </div>
           )}
         </div>
+      )}
+        </>
       )}
     </aside>
   );

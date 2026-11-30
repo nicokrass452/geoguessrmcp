@@ -106,14 +106,60 @@ export class SessionAuth {
 
   public extractTokenFromRequest(req: {
     header?: (name: string) => string | undefined;
-    query?: Record<string, unknown>;
   }): string | undefined {
     const headerVal = req.header?.('x-session-token')?.trim();
     if (headerVal) return headerVal;
-    const queryVal = req.query?.sessionToken;
-    if (typeof queryVal === 'string' && queryVal.trim()) {
-      return queryVal.trim();
+    const authHeader = req.header?.('authorization')?.trim();
+    if (authHeader && /^Bearer\s+/i.test(authHeader)) {
+      const tok = authHeader.replace(/^Bearer\s+/i, '').trim();
+      if (tok.startsWith(`${TOKEN_PREFIX}.`)) return tok;
     }
     return undefined;
   }
+
+  public extractTokenFromWsProtocols(
+    protocolHeader: string | string[] | undefined
+  ): string | undefined {
+    const raw = Array.isArray(protocolHeader)
+      ? protocolHeader.join(',')
+      : protocolHeader;
+    if (!raw) return undefined;
+    for (const part of raw.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith('auth.')) {
+        const candidate = trimmed.slice('auth.'.length).trim();
+        if (candidate) return candidate;
+      }
+    }
+    return undefined;
+  }
+}
+
+export function isTrustedOrigin(
+  origin: string | undefined,
+  hostHeader: string | undefined,
+  allowedOrigins: string[] = []
+): boolean {
+  if (!origin) return true;
+  if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(origin);
+    if (hostHeader && parsed.host.toLowerCase() === hostHeader.toLowerCase()) {
+      return true;
+    }
+    const hn = parsed.hostname.toLowerCase();
+    if (
+      hn === 'localhost' ||
+      hn === '127.0.0.1' ||
+      hn === '::1' ||
+      hn === '[::1]'
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }

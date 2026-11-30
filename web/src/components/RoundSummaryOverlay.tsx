@@ -134,7 +134,7 @@ export function RoundSummaryOverlay({
   selfPlayerId,
 }: RoundSummaryOverlayProps) {
   const mapElRef = useRef<HTMLDivElement | null>(null);
-  const [showReasonings, setShowReasonings] = useState(false);
+  const [showReasonings, setShowReasonings] = useState(true);
 
   const showBetting =
     bettingEnabled ??
@@ -151,6 +151,9 @@ export function RoundSummaryOverlay({
       zoom: 4,
       attributionControl: false,
       zoomControl: false,
+      zoomAnimation: false,
+      fadeAnimation: false,
+      markerZoomAnimation: false,
     });
 
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -219,12 +222,14 @@ export function RoundSummaryOverlay({
         paddingTopLeft: [60, 80],
         paddingBottomRight: [60, 320],
         maxZoom: 11,
+        animate: false,
       });
     }, 80);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      map.stop();
       map.remove();
     };
   }, [summary, showBetting, selfPlayerId]);
@@ -246,13 +251,29 @@ export function RoundSummaryOverlay({
       {/* Full-Screen Result Map */}
       <div ref={mapElRef} className="fixed inset-0 h-full w-full" />
 
+      <a
+        href="https://www.openstreetmap.org/copyright"
+        target="_blank"
+        rel="noreferrer"
+        className="fixed bottom-1.5 right-2 z-[440] rounded bg-[#0b0d14]/75 px-1.5 py-0.5 text-[10px] text-[#8a91a3] hover:text-white"
+      >
+        © OpenStreetMap
+      </a>
+
       {/* Top-Center Round Pill */}
-      <div className="pointer-events-none fixed top-4 left-1/2 z-[450] -translate-x-1/2 rounded-full border border-white/15 bg-[#0b0d14]/85 px-5 py-2 text-sm font-medium text-white backdrop-blur-md shadow-xl">
-        Round {roundNumber} of {totalRounds}
+      <div className="pointer-events-none fixed top-4 left-1/2 z-[450] -translate-x-1/2 flex items-center gap-2 rounded-full border border-white/15 bg-[#0b0d14]/85 px-5 py-2 text-sm font-medium text-white backdrop-blur-md shadow-xl select-none">
+        <span>
+          Round {roundNumber} of {totalRounds} Summary
+        </span>
+        {isSpectator && (
+          <span className="rounded-full border border-[#ff7a2f]/40 bg-[#ff7a2f]/15 px-2 py-0.5 text-xs font-medium text-[#ff7a2f]">
+            AI-Only Spectator
+          </span>
+        )}
       </div>
 
       {/* Bottom Floating Summary Panel */}
-      <div className="fixed bottom-5 left-1/2 z-[450] -translate-x-1/2 w-[min(900px,calc(100vw-2rem))] rounded-2xl border border-white/15 bg-[#11141c]/95 p-5 sm:p-6 backdrop-blur-md shadow-2xl">
+      <div className="fixed bottom-4 sm:bottom-5 left-1/2 z-[450] -translate-x-1/2 w-[min(920px,calc(100vw-1.5rem))] max-h-[calc(100dvh-4.5rem)] overflow-y-auto custom-scrollbar rounded-2xl border border-white/15 bg-[#11141c]/95 p-4 sm:p-6 backdrop-blur-md shadow-2xl">
         {/* Headline Row */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -267,7 +288,7 @@ export function RoundSummaryOverlay({
           {selfResult && (
             <div className="text-right ml-auto">
               <div className="flex items-baseline justify-end gap-2">
-                <span className="text-3xl sm:text-[40px] font-semibold leading-none text-[#ff7a2f]">
+                <span className="text-3xl sm:text-[40px] font-semibold leading-none text-[#ff7a2f] tabular">
                   +{selfResult.score.toLocaleString()}
                 </span>
                 {showBetting && isFiniteNum(selfResult.chipDelta) && (
@@ -314,6 +335,11 @@ export function RoundSummaryOverlay({
                     color: isSelf ? '#60a5fa' : sanitizeCssColor(r.color),
                     shortName: r.name,
                   };
+            const displayLabel = isSelf
+              ? r.name && r.name !== 'You' && r.name !== 'You (Player)'
+                ? `${r.name} (You)`
+                : 'You'
+              : r.name || meta.shortName;
             return (
               <div
                 key={r.playerId}
@@ -331,14 +357,18 @@ export function RoundSummaryOverlay({
                 </div>
                 <div className="min-w-0 flex-1">
                   <b className="block truncate text-[14px] font-medium text-white">
-                    {idx + 1}. {isSelf ? 'You' : meta.shortName}
+                    {idx + 1}. {displayLabel}
                   </b>
-                  <span className="block truncate text-[12px] text-[#8a91a3]">
-                    {formatDistance(r.distanceKm)} · {r.score.toLocaleString()}
-                    {showBetting && isFiniteNum(r.chipDelta)
-                      ? ` · ${formatChipDelta(r.chipDelta).text}c`
-                      : ''}
+                  <span className="block truncate text-[12px] text-[#8a91a3] tabular">
+                    {formatDistance(r.distanceKm)} · {r.score.toLocaleString()} pts
                   </span>
+                  {showBetting && (
+                    <span className="block truncate font-mono text-[11px] text-[#a3a9b8] tabular">
+                      Wager {formatWager(r.wager)} · Net{' '}
+                      {formatChipDelta(r.chipDelta).text} ·{' '}
+                      {formatChipsAfter(r.chipsAfter)} Chips
+                    </span>
+                  )}
                 </div>
               </div>
             );
@@ -347,7 +377,7 @@ export function RoundSummaryOverlay({
 
         {/* Collapsible AI Reasoning */}
         {showReasonings && reasonings.length > 0 && (
-          <div className="mt-4 max-h-44 overflow-y-auto custom-scrollbar grid gap-2.5 sm:grid-cols-2 border-t border-white/10 pt-3.5">
+          <div className="mt-4 max-h-44 overflow-y-auto custom-scrollbar grid gap-2.5 sm:grid-cols-2 border-t border-white/10 pt-3.5 select-text">
             {reasonings.map((r) => {
               const meta = r.model
                 ? getModelUiMeta(r.model, undefined, r.name)
@@ -366,9 +396,9 @@ export function RoundSummaryOverlay({
                       className="h-2.5 w-2.5 rounded-full"
                       style={{ backgroundColor: meta.color }}
                     />
-                    <span>{meta.shortName}</span>
+                    <span>{r.name || meta.shortName}</span>
                   </div>
-                  <p className="text-[#8a91a3] leading-relaxed">
+                  <p className="text-[#a3a9b8] leading-relaxed">
                     {r.guess?.reasoning}
                   </p>
                 </div>
@@ -387,7 +417,11 @@ export function RoundSummaryOverlay({
                 className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#8a91a3] hover:text-white transition"
               >
                 <MessageSquare className="h-4 w-4" />
-                <span>See how the AIs reasoned</span>
+                <span>
+                  {showReasonings
+                    ? 'Hide AI reasoning'
+                    : 'See how the AIs reasoned'}
+                </span>
                 {showReasonings ? (
                   <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
@@ -408,8 +442,8 @@ export function RoundSummaryOverlay({
                 {advancing
                   ? 'Loading…'
                   : roundNumber >= totalRounds
-                    ? 'See final results'
-                    : 'Next round'}
+                    ? 'View Final Standings'
+                    : 'Next Round'}
               </span>
               <ArrowRight className="h-4 w-4" />
             </button>

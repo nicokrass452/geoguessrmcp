@@ -561,6 +561,7 @@ export async function startIsolatedBackend(opts = {}) {
     PORT: String(port),
     PANORAMA_PROVIDER: opts.provider ?? 'open',
     ENABLE_WIKIMEDIA_FETCH: opts.enableWikimediaFetch ? 'true' : 'false',
+    AGY_DISABLE_CLI: '1',
     MAPILLARY_ACCESS_TOKEN: '',
     GOOGLE_MAPS_API_KEY: '',
     OPENAI_API_KEY: '',
@@ -859,9 +860,15 @@ export async function connectUiWs(opts = {}) {
   if (opts.roomCode) url.searchParams.set('roomCode', opts.roomCode);
   if (opts.playerId) url.searchParams.set('playerId', opts.playerId);
   if (opts.playerName) url.searchParams.set('playerName', opts.playerName);
-  if (opts.sessionToken) url.searchParams.set('sessionToken', opts.sessionToken);
 
-  const ws = new WebSocket(url.toString());
+  const protocols = opts.sessionToken
+    ? ['geoarena-v1', `auth.${opts.sessionToken}`]
+    : ['geoarena-v1'];
+  const ws = new WebSocket(
+    url.toString(),
+    protocols,
+    opts.headers ? { headers: opts.headers } : undefined
+  );
   const messages = [];
   const errors = [];
 

@@ -13,6 +13,7 @@ export interface FinalLeaderboardModalProps {
   totalRounds: number;
   bettingEnabled?: boolean;
   selfPlayerId?: string;
+  isHost?: boolean;
   isSpectator?: boolean;
   onPlayAgain: () => void;
   onOpenSetup: () => void;
@@ -82,13 +83,18 @@ function getEntryAvatar(
     return {
       badge: meta.badge,
       color: meta.color,
-      displayName: meta.shortName,
+      displayName: entry.name || meta.shortName,
     };
   }
+  const displayName = isSelf
+    ? entry.name && entry.name !== 'You' && entry.name !== 'You (Player)'
+      ? `${entry.name} (You)`
+      : 'You'
+    : entry.name;
   return {
     badge: getPlayerInitials(entry.name),
     color: isSelf ? '#60a5fa' : entry.color,
-    displayName: isSelf ? 'You' : entry.name,
+    displayName,
   };
 }
 
@@ -97,12 +103,13 @@ export function FinalLeaderboardModal({
   totalRounds,
   bettingEnabled,
   selfPlayerId,
+  isHost = true,
   isSpectator = false,
   onPlayAgain,
   onOpenSetup,
   onReturnHome,
 }: FinalLeaderboardModalProps) {
-  const [showBreakdown, setShowBreakdown] = useState(false);
+  const [showBreakdown, setShowBreakdown] = useState(true);
 
   const winner = entries[0];
   const second = entries[1];
@@ -160,7 +167,10 @@ export function FinalLeaderboardModal({
       </nav>
 
       <div className="mx-auto max-w-[900px] px-5 pt-2 pb-14 sm:px-12 text-center">
-                <h1 className="mt-2.5 text-3xl sm:text-[44px] font-medium tracking-[-0.02em] text-white">
+        <div className="geo-coord text-xs font-medium uppercase tracking-wider text-[#ff7a2f]">
+          Match Complete!
+        </div>
+        <h1 className="mt-2 text-3xl sm:text-[44px] font-medium tracking-[-0.02em] text-white">
           {headline}
         </h1>
         <p className="mt-1 mb-9 text-[17px] text-[#8a91a3]">{subtitle}</p>
@@ -252,22 +262,30 @@ export function FinalLeaderboardModal({
 
         {/* Action Buttons */}
         <div className="flex flex-wrap items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onPlayAgain}
-            className="inline-flex items-center gap-2 rounded-[14px] bg-[#ff7a2f] px-7 py-4 text-[17px] font-medium text-[#1f0e03] hover:bg-[#ff8d4d] transition"
-          >
-            <RotateCcw className="h-4 w-4" />
-            <span>Play again</span>
-          </button>
+          {isHost ? (
+            <>
+              <button
+                type="button"
+                onClick={onPlayAgain}
+                className="inline-flex items-center gap-2 rounded-[14px] bg-[#ff7a2f] px-7 py-4 text-[17px] font-medium text-[#1f0e03] hover:bg-[#ff8d4d] transition"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>Play again</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={onOpenSetup}
-            className="inline-flex items-center gap-2 rounded-[14px] border border-white/15 bg-[#1a1e28] px-6 py-4 text-[16px] font-medium text-[#eef0f5] hover:bg-[#222734] transition"
-          >
-            <span>Change settings</span>
-          </button>
+              <button
+                type="button"
+                onClick={onOpenSetup}
+                className="inline-flex items-center gap-2 rounded-[14px] border border-white/15 bg-[#1a1e28] px-6 py-4 text-[16px] font-medium text-[#eef0f5] hover:bg-[#222734] transition"
+              >
+                <span>Change settings</span>
+              </button>
+            </>
+          ) : (
+            <div className="rounded-[14px] border border-white/15 bg-[#1a1e28] px-5 py-3.5 text-sm font-semibold text-[#8a91a3]">
+              Waiting for host to start a rematch…
+            </div>
+          )}
 
           {onReturnHome && (
             <button
@@ -275,7 +293,7 @@ export function FinalLeaderboardModal({
               onClick={onReturnHome}
               className="inline-flex items-center gap-2 rounded-[14px] border border-white/15 bg-transparent px-6 py-4 text-[16px] font-medium text-[#8a91a3] hover:text-white transition"
             >
-              <span>Home</span>
+              <span>Return Home</span>
             </button>
           )}
         </div>
@@ -316,13 +334,22 @@ export function FinalLeaderboardModal({
                             {av.displayName}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 text-xs text-[#8a91a3]">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#8a91a3]">
                           {showBetting && (
-                            <span
-                              className={`rounded-md border px-1.5 py-0.5 font-mono font-medium ${net.badgeCls}`}
-                            >
-                              {net.label} chips
-                            </span>
+                            <>
+                              <span
+                                aria-label="Final chip stack"
+                                className="rounded-md border border-white/10 bg-[#0b0d14] px-1.5 py-0.5 font-mono font-medium text-[#e3b65c]"
+                              >
+                                {formatChipStack(entry.chips)} chips
+                              </span>
+                              <span
+                                aria-label="Net chips"
+                                className={`rounded-md border px-1.5 py-0.5 font-mono font-medium ${net.badgeCls}`}
+                              >
+                                {net.label} net
+                              </span>
+                            </>
                           )}
                           <span>
                             Avg {entry.averageScore.toLocaleString()} · Best{' '}

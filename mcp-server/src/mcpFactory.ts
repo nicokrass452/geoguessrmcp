@@ -44,10 +44,22 @@ export function createGeoGuessrMcpServer(client: GameBackendClient): McpServer {
   const optionalAgentId = z
     .string()
     .min(1)
+    .max(80)
     .optional()
     .describe(
       'Optional agent ID when multiple autonomous AI models share the MCP bridge.'
     );
+  const optionalAgentToken = z
+    .string()
+    .min(1)
+    .max(160)
+    .optional()
+    .describe(
+      'Optional per-agent auth token required when overriding agent_id on a shared stdio bridge.'
+    );
+  const sharedOverrideShape: z.ZodRawShape = client.allowsAgentOverride()
+    ? { agent_token: optionalAgentToken }
+    : {};
 
   // 1. get_game_state
   server.tool(
@@ -55,9 +67,13 @@ export function createGeoGuessrMcpServer(client: GameBackendClient): McpServer {
     'Get current round number, round status (active | round_over), match mode, locationMode, betting status (bettingEnabled, chips, currentWager), time remaining, available movement directions (bearings/link IDs), current heading/pitch/FOV, and guess status. Never returns target coordinates during an active round.',
     {
       agent_id: optionalAgentId,
+      ...sharedOverrideShape,
     },
-    async ({ agent_id }) => {
-      const state = await client.getState(agent_id);
+    async (args) => {
+      const state = await client.getState(
+        args.agent_id,
+        'agent_token' in args ? (args.agent_token as string | undefined) : undefined
+      );
       return {
         content: [
           {
@@ -81,11 +97,13 @@ export function createGeoGuessrMcpServer(client: GameBackendClient): McpServer {
           'Optional: draw a compact compass & zoom HUD badge on the captured JPEG image.'
         ),
       agent_id: optionalAgentId,
+      ...sharedOverrideShape,
     },
-    async ({ include_compass_overlay, agent_id }) => {
+    async (args) => {
       const frame = await client.lookAround(
-        Boolean(include_compass_overlay),
-        agent_id
+        Boolean(args.include_compass_overlay),
+        args.agent_id,
+        'agent_token' in args ? (args.agent_token as string | undefined) : undefined
       );
       return formatFrameResponse(frame);
     }
@@ -112,9 +130,16 @@ export function createGeoGuessrMcpServer(client: GameBackendClient): McpServer {
         .max(3)
         .describe('Zoom level (0=wide 90deg FOV, 3=telephoto ~30deg FOV).'),
       agent_id: optionalAgentId,
+      ...sharedOverrideShape,
     },
-    async ({ heading, pitch, zoom, agent_id }) => {
-      const frame = await client.panAndZoom(heading, pitch, zoom, agent_id);
+    async (args) => {
+      const frame = await client.panAndZoom(
+        args.heading,
+        args.pitch,
+        args.zoom,
+        args.agent_id,
+        'agent_token' in args ? (args.agent_token as string | undefined) : undefined
+      );
       return formatFrameResponse(frame);
     }
   );
@@ -134,17 +159,20 @@ export function createGeoGuessrMcpServer(client: GameBackendClient): McpServer {
         .optional()
         .describe('Specific adjacent nodeId from availableMoves.'),
       agent_id: optionalAgentId,
+      ...sharedOverrideShape,
     },
-    async ({ direction, node_id, agent_id }) => {
-      if (!direction && !node_id) {
+    async (args) => {
+      if (!args.direction && !args.node_id) {
         throw new Error(
           'Provide either `direction` (forward/backward/left/right) or `node_id`.'
         );
       }
       const frame = await client.move({
-        direction,
-        nodeId: node_id,
-        overrideAgentId: agent_id,
+        direction: args.direction,
+        nodeId: args.node_id,
+        overrideAgentId: args.agent_id,
+        overrideAgentToken:
+          'agent_token' in args ? (args.agent_token as string | undefined) : undefined,
       });
       return formatFrameResponse(frame);
     }
@@ -156,9 +184,13 @@ export function createGeoGuessrMcpServer(client: GameBackendClient): McpServer {
     'Teleport back to the initial spawn panorama node for the current round and return the starting frame.',
     {
       agent_id: optionalAgentId,
+      ...sharedOverrideShape,
     },
-    async ({ agent_id }) => {
-      const frame = await client.returnToStart(agent_id);
+    async (args) => {
+      const frame = await client.returnToStart(
+        args.agent_id,
+        'agent_token' in args ? (args.agent_token as string | undefined) : undefined
+      );
       return formatFrameResponse(frame);
     }
   );
@@ -194,14 +226,16 @@ export function createGeoGuessrMcpServer(client: GameBackendClient): McpServer {
           'Optional non-negative integer chip wager when Confidence Betting Mode is enabled (0 up to your current chips balance). Omit to let the server apply a confidence-based auto-wager.'
         ),
       agent_id: optionalAgentId,
+      ...sharedOverrideShape,
     },
-    async ({ latitude, longitude, reasoning, wager, agent_id }) => {
+    async (args) => {
       const result = await client.submitGuess(
-        latitude,
-        longitude,
-        reasoning,
-        agent_id,
-        wager
+        args.latitude,
+        args.longitude,
+        args.reasoning,
+        args.agent_id,
+        args.wager,
+        'agent_token' in args ? (args.agent_token as string | undefined) : undefined
       );
       return {
         content: [

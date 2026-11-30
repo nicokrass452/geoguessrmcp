@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import cors from 'cors';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -12,6 +12,7 @@ interface SseSession {
   server: McpServer;
   transport: SSEServerTransport;
   client: GameBackendClient;
+  lastSeen: number;
   cleaned: boolean;
 }
 
@@ -24,22 +25,94 @@ interface StreamableSession {
 }
 
 export interface HttpMcpServerOptions {
+  host?: string;
   port: number;
   backendUrl: string;
   defaultAgentName: string;
   defaultModel: string;
+  authToken?: string;
+  maxSessions?: number;
+  allowedOrigins?: string[];
 }
 
 // Keep SseServerOptions exported for backwards compatibility
 export type SseServerOptions = HttpMcpServerOptions;
 
 const SESSION_IDLE_MS = 30 * 60 * 1000;
+const MAX_SSE_MESSAGE_BYTES = 4 * 1024 * 1024;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function isTrustedMcpOrigin(
+  originHeader: string | undefined,
+  hostHeader: string | undefined,
+  allowedOrigins: string[]
+): boolean {
+  const origin = originHeader?.trim();
+  if (!origin) return true;
+  if (allowedOrigins.includes('*')) return true;
+  if (
+    allowedOrigins.some(
+      (allowed) => allowed.toLowerCase() === origin.toLowerCase()
+    )
+  ) {
+    return true;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (hostHeader && parsed.host.toLowerCase() === hostHeader.trim().toLowerCase()) {
+    return true;
+  }
+  return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+}
+
+function verifyBearerToken(provided: string | undefined, expected: string): boolean {
+  const clean = provided?.trim();
+  if (!clean) return false;
+  const a = Buffer.from(clean, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
+  const host = (opts.host || process.env.MCP_HOST || '127.0.0.1').trim() || '127.0.0.1';
+  const authToken = (opts.authToken || process.env.MCP_AUTH_TOKEN || '').trim();
+  const maxSessions = Math.max(
+    1,
+    opts.maxSessions ?? (Number(process.env.MCP_MAX_SESSIONS) || 32)
+  );
+  const allowedOrigins =
+    opts.allowedOrigins ??
+    (process.env.MCP_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
   const app = express();
+  app.disable('x-powered-by');
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!isTrustedMcpOrigin(req.header('origin'), req.header('host'), allowedOrigins)) {
+      res.status(403).json({ error: 'Cross-origin request blocked' });
+      return;
+    }
+    next();
+  });
   app.use(
     cors({
-      origin: '*',
+      origin: (origin, callback) => {
+        if (isTrustedMcpOrigin(origin, undefined, allowedOrigins)) {
+          callback(null, true);
+        } else {
+          callback(null, false);
+        }
+      },
       methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
       allowedHeaders: [
         'Content-Type',
@@ -47,11 +120,30 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
         'Mcp-Session-Id',
         'Last-Event-ID',
         'Authorization',
+        'X-MCP-Auth-Token',
       ],
       exposedHeaders: ['Mcp-Session-Id'],
     })
   );
   // IMPORTANT: Never mount express.json() globally because SSEServerTransport.handlePostMessage reads the raw stream.
+
+  const requireMcpAuth = (req: Request, res: Response, next: NextFunction) => {
+    if (!authToken) {
+      next();
+      return;
+    }
+    const authHeader = req.header('authorization')?.trim() || '';
+    const bearer = /^bearer\s+/i.test(authHeader)
+      ? authHeader.replace(/^bearer\s+/i, '').trim()
+      : undefined;
+    const altHeader = req.header('x-mcp-auth-token')?.trim();
+    if (!verifyBearerToken(bearer || altHeader, authToken)) {
+      res.setHeader('WWW-Authenticate', 'Bearer realm="geoguessr-mcp"');
+      res.status(401).json({ error: 'Valid MCP bearer token required' });
+      return;
+    }
+    next();
+  };
 
   const sseSessions = new Map<string, SseSession>();
   const streamableSessions = new Map<string, StreamableSession>();
@@ -174,7 +266,7 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
       },
       activeStreamableSessions: streamableSessions.size,
       activeSseSessions: sseSessions.size,
-      backendUrl: opts.backendUrl,
+      authRequired: Boolean(authToken),
     });
   });
 
@@ -183,6 +275,7 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
 
   app.post(
     '/mcp',
+    requireMcpAuth,
     express.json({ limit: '4mb' }),
     async (req: Request, res: Response) => {
       const sessionId = req.header('mcp-session-id');
@@ -228,6 +321,18 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
         return;
       }
 
+      if (streamableSessions.size + sseSessions.size >= maxSessions) {
+        res.status(503).json({
+          jsonrpc: '2.0',
+          error: {
+            code: -32000,
+            message: 'Maximum concurrent MCP sessions reached',
+          },
+          id: null,
+        });
+        return;
+      }
+
       const bodyParams = (req.body as { params?: { clientInfo?: { name?: string } } })
         ?.params;
       const agentName =
@@ -235,12 +340,17 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
         String(bodyParams?.clientInfo?.name || '').trim() ||
         `${opts.defaultAgentName} (HTTP #${streamableSessions.size + 1})`;
       const model = String(req.query.model || '').trim() || opts.defaultModel;
+      const agentId = String(req.query.agentId || '').trim() || undefined;
+      const roomCode = String(req.query.roomCode || '').trim() || undefined;
 
       const client = new GameBackendClient({
         backendUrl: opts.backendUrl,
+        agentId,
+        roomCode,
         agentName,
         model,
         transport: 'streamable-http',
+        allowAgentOverride: false,
       });
 
       try {
@@ -307,7 +417,7 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
     }
   );
 
-  app.get('/mcp', async (req: Request, res: Response) => {
+  app.get('/mcp', requireMcpAuth, async (req: Request, res: Response) => {
     const sessionId = req.header('mcp-session-id');
     if (!sessionId) {
       res.status(400).json({ error: 'Missing Mcp-Session-Id header' });
@@ -329,7 +439,7 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
     }
   });
 
-  app.delete('/mcp', async (req: Request, res: Response) => {
+  app.delete('/mcp', requireMcpAuth, async (req: Request, res: Response) => {
     const sessionId = req.header('mcp-session-id');
     if (!sessionId) {
       res.status(400).json({ error: 'Missing Mcp-Session-Id header' });
@@ -349,17 +459,26 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
 
   // ==================== Legacy HTTP+SSE (/sse + /messages) ====================
 
-  app.get('/sse', async (req: Request, res: Response) => {
+  app.get('/sse', requireMcpAuth, async (req: Request, res: Response) => {
+    if (streamableSessions.size + sseSessions.size >= maxSessions) {
+      res.status(503).json({ error: 'Maximum concurrent MCP sessions reached' });
+      return;
+    }
     const agentName =
       String(req.query.agentName || '').trim() ||
       `${opts.defaultAgentName} (SSE #${sseSessions.size + 1})`;
     const model = String(req.query.model || '').trim() || opts.defaultModel;
+    const agentId = String(req.query.agentId || '').trim() || undefined;
+    const roomCode = String(req.query.roomCode || '').trim() || undefined;
 
     const client = new GameBackendClient({
       backendUrl: opts.backendUrl,
+      agentId,
+      roomCode,
       agentName,
       model,
       transport: 'sse',
+      allowAgentOverride: false,
     });
 
     try {
@@ -374,7 +493,13 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
     const transport = new SSEServerTransport('/messages', res);
     const server = createGeoGuessrMcpServer(client);
     const sessionId = transport.sessionId;
-    sseSessions.set(sessionId, { server, transport, client, cleaned: false });
+    sseSessions.set(sessionId, {
+      server,
+      transport,
+      client,
+      lastSeen: Date.now(),
+      cleaned: false,
+    });
     void sendBridgeHeartbeats();
 
     res.on('close', () => {
@@ -392,13 +517,29 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
     }
   });
 
-  app.post('/messages', async (req: Request, res: Response) => {
+  app.post('/messages', requireMcpAuth, async (req: Request, res: Response) => {
+    const contentLen = Number(req.header('content-length') || 0);
+    if (Number.isFinite(contentLen) && contentLen > MAX_SSE_MESSAGE_BYTES) {
+      res.status(413).json({ error: 'MCP message payload exceeds 4 MB limit' });
+      return;
+    }
     const sessionId = String(req.query.sessionId || '');
     const session = sseSessions.get(sessionId);
     if (!session) {
       res.status(404).json({ error: 'Unknown or expired MCP SSE sessionId' });
       return;
     }
+    session.lastSeen = Date.now();
+
+    let receivedBytes = 0;
+    const onData = (chunk: Buffer) => {
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_SSE_MESSAGE_BYTES) {
+        req.destroy(new Error('MCP message payload exceeds 4 MB limit'));
+      }
+    };
+    req.on('data', onData);
+
     try {
       await session.transport.handlePostMessage(req, res);
     } catch (err) {
@@ -406,15 +547,22 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
       if (!res.headersSent) {
         res.status(500).json({ error: 'Failed to handle MCP message' });
       }
+    } finally {
+      req.off('data', onData);
     }
   });
 
-  // Clean up stale idle Streamable HTTP sessions every 60s
+  // Clean up stale idle Streamable HTTP & SSE sessions every 60s
   const reaper = setInterval(() => {
     const cutoff = Date.now() - SESSION_IDLE_MS;
     for (const [sid, s] of streamableSessions.entries()) {
       if (s.lastSeen < cutoff) {
         void cleanupStreamable(sid);
+      }
+    }
+    for (const [sid, s] of sseSessions.entries()) {
+      if (s.lastSeen < cutoff) {
+        void cleanupSse(sid);
       }
     }
   }, 60_000);
@@ -425,13 +573,13 @@ export async function startHttpMcpServer(opts: HttpMcpServerOptions) {
   }, 12_000);
   heartbeatTimer.unref();
 
-  const httpServer = app.listen(opts.port, () => {
+  const httpServer = app.listen(opts.port, host, () => {
     void sendBridgeHeartbeats();
     console.error(
-      `[GeoGuessr-MCP HTTP] Streamable HTTP ready at http://localhost:${opts.port}/mcp`
+      `[GeoGuessr-MCP HTTP] Streamable HTTP ready at http://${host}:${opts.port}/mcp`
     );
     console.error(
-      `[GeoGuessr-MCP HTTP] Legacy SSE ready at        http://localhost:${opts.port}/sse`
+      `[GeoGuessr-MCP HTTP] Legacy SSE ready at        http://${host}:${opts.port}/sse`
     );
     console.error(
       `[GeoGuessr-MCP HTTP] Forwarding to backend:   ${opts.backendUrl}`

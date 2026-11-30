@@ -20,7 +20,11 @@ import {
   setSessionViewMode,
   syncUrlRoomCode,
 } from './lib/playerSession';
-import { saveLastGameSummary } from './lib/uiHelpers';
+import {
+  getUserPreferences,
+  saveLastGameSummary,
+  saveUserPreferences,
+} from './lib/uiHelpers';
 import { useGameSocket } from './lib/useGameSocket';
 import { AgentHud } from './components/AgentHud';
 import { FinalLeaderboardModal } from './components/FinalLeaderboardModal';
@@ -429,11 +433,19 @@ export default function App() {
 
   const handleReturnHome = useCallback(async () => {
     const activeCode = state?.roomCode || roomCode;
+    const currentIsHost =
+      !state?.hostPlayerId ||
+      state.hostPlayerId === playerId ||
+      state.human.isHost === true;
+    // Only stop managed spectator AI when the host leaves an AI-only spectator room;
+    // for human rooms, leaveRoom on the server stops timers/bots only when the last human leaves.
+    if (state?.mode === 'spectator' && currentIsHost) {
+      await api.stopAgyRuns().catch(() => {});
+    }
     if (activeCode) {
       await api.leaveRoom(activeCode, playerId).catch(() => {});
       clearSavedRoomSession(activeCode, playerId);
     }
-    await api.stopAgyRuns().catch(() => {});
     handledUrlRoomRef.current = null;
     syncUrlRoomCode(null);
     setRoomCode(null);
@@ -441,7 +453,17 @@ export default function App() {
     setShowDeveloperModal(false);
     setError(null);
     setView('home');
-  }, [state?.roomCode, roomCode, playerId, setRoomCode, setError, setView]);
+  }, [
+    state?.roomCode,
+    state?.hostPlayerId,
+    state?.human.isHost,
+    state?.mode,
+    roomCode,
+    playerId,
+    setRoomCode,
+    setError,
+    setView,
+  ]);
 
   const handleSummonSpectatorAi = useCallback(async () => {
     try {
@@ -466,12 +488,21 @@ export default function App() {
 
   // 1. Welcome Hub View (Home + Setup)
   if (view === 'home') {
+    const savedPrefs = getUserPreferences();
     return (
       <WelcomeHub
         initialHumanName={
-          state?.human.name || getSessionPlayerName() || 'You'
+          savedPrefs.humanName ||
+          state?.human.name ||
+          getSessionPlayerName() ||
+          'You'
         }
-        initialProvider={state?.provider || health?.defaultProvider || 'auto'}
+        initialProvider={
+          savedPrefs.provider ||
+          state?.provider ||
+          health?.defaultProvider ||
+          'auto'
+        }
         health={health}
         mcpStatus={state?.mcpStatus || health?.mcpStatus}
         agyRunner={state?.agyRunner ?? homeAgyRunner}
@@ -551,14 +582,23 @@ export default function App() {
             initialDuration={state.roundDurationSec}
             initialProvider={state.provider}
             initialHumanName={state.human.name}
+            initialMatchStatus="lobby"
             agyRunner={state.agyRunner}
             health={health}
             starting={busyAction}
             onStart={(opts) => {
               if (opts.mode === 'pvp' || opts.mode === 'pvp_ai') {
-                void handleCreateRoom({ ...opts, autoStart: false });
+                void handleStartNewMatch({
+                  ...opts,
+                  roomCode: state.roomCode,
+                  autoStart: false,
+                });
               } else {
-                void handleStartNewMatch(opts);
+                void handleStartNewMatch({
+                  ...opts,
+                  roomCode: state.roomCode,
+                  autoStart: true,
+                });
               }
             }}
             onClose={() => setShowSetup(false)}
@@ -582,6 +622,7 @@ export default function App() {
           agents={state.agents}
           bettingEnabled={state.bettingEnabled}
           agyRunner={state.agyRunner}
+          isHost={isHost}
           onSummonAi={handleSummonSpectatorAi}
           onForceEndRound={handleForceEndRound}
         />
@@ -599,7 +640,9 @@ export default function App() {
           }
           disabled={
             state.roundStatus === 'round_over' ||
-            state.matchStatus === 'finished'
+            state.matchStatus === 'finished' ||
+            showSetup ||
+            showDeveloperModal
           }
           onCameraChange={handleCameraChange}
           onMove={handleMove}
@@ -610,6 +653,7 @@ export default function App() {
       <TopHud
         state={state}
         wsConnected={wsConnected}
+        isHost={isHost}
         onOpenSettings={() => setShowSetup(true)}
         onOpenDeveloper={() => setShowDeveloperModal(true)}
         onReturnHome={handleReturnHome}
@@ -620,6 +664,7 @@ export default function App() {
           agents={state.agents}
           humans={state.humans}
           selfPlayerId={state.human.id}
+          isHost={isHost}
           isSpectator={false}
           showAiControls={showAiControls}
           activityFeed={state.activityFeed}
@@ -639,6 +684,7 @@ export default function App() {
             myGuess={state.human.myGuess}
             agents={state.agents}
             submitting={busyAction}
+            isHost={isHost}
             onSubmitGuess={handleSubmitGuess}
             onForceEndRound={handleForceEndRound}
             bettingEnabled={state.bettingEnabled}
@@ -650,7 +696,10 @@ export default function App() {
         )}
 
       {error && (
-        <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-xl border border-[#e5484d]/40 bg-[#11141c]/95 px-4 py-2.5 text-sm text-[#eef0f5] shadow-2xl">
+        <div
+          role="alert"
+          className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 flex items-center gap-3 rounded-xl border border-[#e5484d]/40 bg-[#11141c]/95 px-4 py-2.5 text-sm text-[#eef0f5] shadow-2xl"
+        >
           <span>{error}</span>
           <button
             type="button"
@@ -685,9 +734,11 @@ export default function App() {
           totalRounds={state.totalRounds}
           bettingEnabled={state.bettingEnabled}
           selfPlayerId={state.human.id}
+          isHost={isHost}
           isSpectator={state.mode === 'spectator'}
           onPlayAgain={() =>
             handleStartNewMatch({
+              roomCode: state.roomCode,
               mode: state.mode,
               locationMode: state.locationMode,
               bettingEnabled: state.bettingEnabled,
@@ -721,7 +772,12 @@ export default function App() {
           agyRunner={state.agyRunner}
           health={health}
           starting={busyAction}
-          onStart={handleStartNewMatch}
+          onStart={(opts) =>
+            handleStartNewMatch({
+              ...opts,
+              roomCode: state.roomCode,
+            })
+          }
           onClose={() => setShowSetup(false)}
         />
       )}
@@ -729,6 +785,7 @@ export default function App() {
       {showDeveloperModal && (
         <SettingsModal
           initialTab="developer"
+          roomCode={state.roomCode}
           humanName={state.human.name}
           provider={state.provider}
           maxStepsPerRound={state.agyRunner?.maxStepsPerRound ?? 5}
@@ -736,12 +793,30 @@ export default function App() {
           health={health}
           mcpStatus={state.mcpStatus}
           agyRunner={state.agyRunner}
+          isHost={isHost}
           onRefreshModels={handleRefreshModels}
           onSaveGeneral={(patch) => {
-            void api.updateAgyConfig({
+            saveUserPreferences({
+              humanName: patch.humanName,
+              provider: patch.provider,
               maxStepsPerRound: patch.maxStepsPerRound,
               timeoutSec: patch.timeoutSec,
             });
+            setSessionPlayerName(patch.humanName);
+            if (patch.humanName !== state.human.name && state.mode !== 'spectator') {
+              void api
+                .updateHumanProfile(patch.humanName)
+                .then((updated) => setState((prev) => mergeHttpState(prev, updated)))
+                .catch(() => {});
+            }
+            if (isHost) {
+              void api
+                .updateAgyConfig({
+                  maxStepsPerRound: patch.maxStepsPerRound,
+                  timeoutSec: patch.timeoutSec,
+                })
+                .catch(() => {});
+            }
           }}
           onClose={() => setShowDeveloperModal(false)}
         />

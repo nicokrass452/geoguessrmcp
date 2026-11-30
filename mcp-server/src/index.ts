@@ -24,9 +24,13 @@ for (const candidate of [
 
 interface CliArgs {
   transport: 'stdio' | 'sse' | 'http';
+  host: string;
   port: number;
   backendUrl: string;
   agentId?: string;
+  agentToken?: string;
+  roomCode?: string;
+  authToken?: string;
   agentName: string;
   model: string;
 }
@@ -41,9 +45,13 @@ function parseTransportEnv(raw: string | undefined): 'stdio' | 'sse' | 'http' {
 function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
     transport: parseTransportEnv(process.env.MCP_TRANSPORT),
+    host: (process.env.MCP_HOST || '127.0.0.1').trim() || '127.0.0.1',
     port: Number(process.env.MCP_PORT || process.env.MCP_SSE_PORT || 3002),
-    backendUrl: process.env.GAME_BACKEND_URL || 'http://localhost:3001',
+    backendUrl: process.env.GAME_BACKEND_URL || 'http://127.0.0.1:3001',
     agentId: process.env.GEOGUESSR_AGENT_ID?.trim() || undefined,
+    agentToken: process.env.GEOGUESSR_AGENT_TOKEN?.trim() || undefined,
+    roomCode: process.env.GEOGUESSR_ROOM_CODE?.trim() || undefined,
+    authToken: process.env.MCP_AUTH_TOKEN?.trim() || undefined,
     agentName:
       process.env.GEOGUESSR_AGENT_NAME ||
       process.env.AGENT_NAME ||
@@ -66,6 +74,9 @@ function parseArgs(argv: string[]): CliArgs {
     ) {
       args.transport = next === 'streamable-http' ? 'http' : next;
       i++;
+    } else if (key === '--host' && next) {
+      args.host = next.trim();
+      i++;
     } else if (key === '--port' && next) {
       args.port = Number(next);
       i++;
@@ -74,6 +85,23 @@ function parseArgs(argv: string[]): CliArgs {
       i++;
     } else if (key === '--agent-id' && next && !process.env.GEOGUESSR_AGENT_ID) {
       args.agentId = next;
+      i++;
+    } else if (
+      key === '--agent-token' &&
+      next &&
+      !process.env.GEOGUESSR_AGENT_TOKEN
+    ) {
+      args.agentToken = next.trim();
+      i++;
+    } else if (
+      key === '--room-code' &&
+      next &&
+      !process.env.GEOGUESSR_ROOM_CODE
+    ) {
+      args.roomCode = next.trim();
+      i++;
+    } else if (key === '--auth-token' && next && !process.env.MCP_AUTH_TOKEN) {
+      args.authToken = next.trim();
       i++;
     } else if (
       key === '--agent-name' &&
@@ -100,10 +128,12 @@ async function main() {
 
   if (opts.transport === 'sse' || opts.transport === 'http') {
     await startHttpMcpServer({
+      host: opts.host,
       port: opts.port,
       backendUrl: opts.backendUrl,
       defaultAgentName: opts.agentName,
       defaultModel: opts.model,
+      authToken: opts.authToken,
     });
     return;
   }
@@ -111,6 +141,8 @@ async function main() {
   const client = new GameBackendClient({
     backendUrl: opts.backendUrl,
     agentId: opts.agentId,
+    agentToken: opts.agentToken,
+    roomCode: opts.roomCode,
     agentName: opts.agentName,
     model: opts.model,
     transport: 'stdio',

@@ -89,14 +89,18 @@ Each connected client gets an isolated `McpServer` + `GameBackendClient` session
 - **Legacy SSE:** `http://localhost:3002/sse?agentName=Gemini`
 
 #### Connecting ChatGPT / ChatGPT Work (via HTTPS Tunnel)
-Because ChatGPT runs in OpenAI's cloud, expose port `3002` with Cloudflare Tunnel or ngrok:
+Because ChatGPT runs in OpenAI's cloud, always configure `MCP_AUTH_TOKEN` before exposing port `3002` through Cloudflare Tunnel or ngrok:
 ```bash
-cloudflared tunnel --url http://localhost:3002
-# OR: ngrok http 3002
+# 1. Generate a strong bearer token and start the bridge:
+MCP_AUTH_TOKEN="your-long-random-secret" npm run mcp:http
+
+# 2. Expose loopback port 3002 via tunnel:
+cloudflared tunnel --url http://127.0.0.1:3002
+# OR: ngrok http 127.0.0.1:3002
 ```
 Then in **ChatGPT → Settings → Apps / Connectors → Developer Mode → Create**, set:
 - **MCP Server URL:** `https://<your-tunnel-domain>/mcp?agentName=ChatGPT`
-- **Authentication:** `No Auth` (note: ChatGPT Work / Business / Enterprise workspaces require admin approval for Developer Mode connectors).
+- **Authentication:** `Bearer Token` using the same `MCP_AUTH_TOKEN` value (note: ChatGPT Work / Business / Enterprise workspaces require admin approval for Developer Mode connectors).
 
 ### Option C: Test with the Built-In Demo MCP Agent
 With `npm run dev` (or `npm start`) running in one terminal, launch an autonomous demo agent in a second terminal:
@@ -110,18 +114,18 @@ Watch the **MCP Agents** HUD in the browser update in real time with its live PO
 ## Ready-to-Copy `mcp_config.json` Snippets
 
 ### 1. Single AI Agent (`stdio` — Claude Desktop / Cursor / Antigravity)
-Replace `C:/Users/CP/.gemini/antigravity/scratch/geoguessr-mcp` with your cloned project path:
+Replace `<path-to-geoguessr-mcp>` with your cloned project path:
 ```json
 {
   "mcpServers": {
     "geoguessr-arena": {
       "command": "node",
       "args": [
-        "C:/Users/CP/.gemini/antigravity/scratch/geoguessr-mcp/mcp-server/dist/index.js",
+        "<path-to-geoguessr-mcp>/mcp-server/dist/index.js",
         "--transport",
         "stdio",
         "--backend-url",
-        "http://localhost:3001",
+        "http://127.0.0.1:3001",
         "--agent-name",
         "Claude Explorer",
         "--model",
@@ -140,11 +144,11 @@ Switch Match Setup to **Free-For-All (`ffa`)** and register multiple named MCP e
     "geoguessr-claude": {
       "command": "node",
       "args": [
-        "C:/Users/CP/.gemini/antigravity/scratch/geoguessr-mcp/mcp-server/dist/index.js",
+        "<path-to-geoguessr-mcp>/mcp-server/dist/index.js",
         "--transport",
         "stdio",
         "--backend-url",
-        "http://localhost:3001",
+        "http://127.0.0.1:3001",
         "--agent-name",
         "Claude",
         "--model",
@@ -154,11 +158,11 @@ Switch Match Setup to **Free-For-All (`ffa`)** and register multiple named MCP e
     "geoguessr-gemini": {
       "command": "node",
       "args": [
-        "C:/Users/CP/.gemini/antigravity/scratch/geoguessr-mcp/mcp-server/dist/index.js",
+        "<path-to-geoguessr-mcp>/mcp-server/dist/index.js",
         "--transport",
         "stdio",
         "--backend-url",
-        "http://localhost:3001",
+        "http://127.0.0.1:3001",
         "--agent-name",
         "Gemini",
         "--model",

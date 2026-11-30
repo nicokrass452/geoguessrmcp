@@ -15,6 +15,7 @@ import type {
 import type { ServerConfig } from './config.js';
 import type { GameEngine } from './gameEngine.js';
 import {
+  buildSafeChildEnv,
   discoverCliModels,
   findCliBinaries,
   getCuratedFallbackModels,
@@ -140,6 +141,8 @@ export class AgyRunner {
     { roundNumber: number; active: boolean }
   >();
   private activeRoomCode = 'ARENA1';
+  private lastDiscoveryAt = 0;
+  private inFlightDiscovery: Promise<void> | null = null;
 
   constructor(config: ServerConfig, engine: GameEngine) {
     this.config = config;
@@ -197,36 +200,49 @@ export class AgyRunner {
   }
 
   public async refreshDiscoveredModels(roomCode?: string): Promise<AgyRunnerStatus> {
-    try {
-      const catalog = await discoverCliModels();
-      this.executables = catalog.executables;
-      this.providers = catalog.providers;
-      this.availableModels =
-        catalog.models.length > 0 ? catalog.models : getCuratedFallbackModels();
-      AVAILABLE_AGY_MODELS.splice(
-        0,
-        AVAILABLE_AGY_MODELS.length,
-        ...this.availableModels
-      );
-
-      const sanitizedDefaults = this.sanitizeModels(this.defaultSelectedModels);
-      this.defaultSelectedModels =
-        sanitizedDefaults.length > 0
-          ? sanitizedDefaults
-          : this.pickDefaultModels(this.availableModels);
-
-      for (const cfg of this.roomConfigs.values()) {
-        if (cfg.selectedModels.length > 0) {
-          const updated = this.sanitizeModels(cfg.selectedModels);
-          cfg.selectedModels =
-            updated.length > 0
-              ? updated
-              : this.pickDefaultModels(this.availableModels);
-        }
-      }
-    } catch {
-      // keep existing catalog on discovery failure
+    if (this.inFlightDiscovery) {
+      await this.inFlightDiscovery;
+      return this.getStatus(roomCode);
     }
+    if (this.lastDiscoveryAt > 0 && Date.now() - this.lastDiscoveryAt < 5000) {
+      return this.getStatus(roomCode);
+    }
+    this.inFlightDiscovery = (async () => {
+      try {
+        const catalog = await discoverCliModels();
+        this.executables = catalog.executables;
+        this.providers = catalog.providers;
+        this.availableModels =
+          catalog.models.length > 0 ? catalog.models : getCuratedFallbackModels();
+        AVAILABLE_AGY_MODELS.splice(
+          0,
+          AVAILABLE_AGY_MODELS.length,
+          ...this.availableModels
+        );
+
+        const sanitizedDefaults = this.sanitizeModels(this.defaultSelectedModels);
+        this.defaultSelectedModels =
+          sanitizedDefaults.length > 0
+            ? sanitizedDefaults
+            : this.pickDefaultModels(this.availableModels);
+
+        for (const cfg of this.roomConfigs.values()) {
+          if (cfg.selectedModels.length > 0) {
+            const updated = this.sanitizeModels(cfg.selectedModels);
+            cfg.selectedModels =
+              updated.length > 0
+                ? updated
+                : this.pickDefaultModels(this.availableModels);
+          }
+        }
+        this.lastDiscoveryAt = Date.now();
+      } catch {
+        // keep existing catalog on discovery failure
+      } finally {
+        this.inFlightDiscovery = null;
+      }
+    })();
+    await this.inFlightDiscovery;
     return this.getStatus(roomCode);
   }
 
@@ -463,7 +479,7 @@ export class AgyRunner {
     const autoPlayEnabled = opts.allowAi
       ? typeof opts.autoPlayEnabled === 'boolean'
         ? opts.autoPlayEnabled
-        : existingCfg?.autoPlayEnabled ?? false
+        : false
       : false;
 
     this.roomConfigs.set(targetRoom, {
@@ -504,6 +520,42 @@ export class AgyRunner {
       if (this.isAgentInRoom(agentId, st.modelId, targetRoom)) {
         this.runStates.delete(agentId);
       }
+    }
+  }
+
+  public onRoomPruned(roomCode: string): void {
+    const targetRoom = roomCode.trim().toUpperCase();
+    if (!targetRoom || targetRoom === 'ARENA1') return;
+    this.stopRoomRuns(targetRoom, 'Room pruned', false);
+    this.roomConfigs.delete(targetRoom);
+    this.roomRoundState.delete(targetRoom);
+    for (const [agentId, st] of Array.from(this.runStates.entries())) {
+      if (this.isAgentInRoom(agentId, st.modelId, targetRoom)) {
+        this.runStates.delete(agentId);
+      }
+    }
+  }
+
+  private pruneOldLogFiles(maxFiles = 40): void {
+    try {
+      const files = fs
+        .readdirSync(this.logsDir)
+        .filter((f) => f.endsWith('.log'))
+        .map((name) => {
+          const full = path.join(this.logsDir, name);
+          const stat = fs.statSync(full);
+          return { full, mtimeMs: stat.mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (let i = maxFiles; i < files.length; i++) {
+        try {
+          fs.unlinkSync(files[i].full);
+        } catch {
+          // ignore unlink error
+        }
+      }
+    } catch {
+      // ignore directory scan error
     }
   }
 
@@ -668,7 +720,14 @@ export class AgyRunner {
 
       if (registered.hasGuessed) continue;
 
-      this.spawnAgyBot(model, agentId, roomState.roundNumber, targetRoom, cfg);
+      this.spawnAgyBot(
+        model,
+        agentId,
+        registered.agentToken,
+        roomState.roundNumber,
+        targetRoom,
+        cfg
+      );
     }
 
     this.engine.notifyStateChanged(targetRoom);
@@ -678,6 +737,7 @@ export class AgyRunner {
   private spawnAgyBot(
     model: AgyModelOption,
     agentId: string,
+    agentToken: string,
     roundNumber: number,
     roomCode: string,
     cfg: AgyRoomConfig
@@ -713,13 +773,26 @@ export class AgyRunner {
     const deadlineMs = Date.now() + timeoutSec * 1000;
     this.engine.setAgentRoundDeadline(agentId, deadlineMs);
 
+    this.pruneOldLogFiles(40);
     const logFile = path.join(this.logsDir, `round-${roundNumber}-${agentId}.log`);
     let logStream: fs.WriteStream | undefined;
+    let loggedBytes = 0;
+    const MAX_LOG_BYTES = 256 * 1024;
+    const writeLogBounded = (text: string | Buffer) => {
+      if (!logStream || logStream.writableEnded || loggedBytes >= MAX_LOG_BYTES) {
+        return;
+      }
+      const buf = typeof text === 'string' ? Buffer.from(text, 'utf8') : text;
+      const remaining = MAX_LOG_BYTES - loggedBytes;
+      const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+      loggedBytes += slice.length;
+      logStream.write(slice);
+    };
     try {
-      logStream = fs.createWriteStream(logFile, { flags: 'a' });
+      logStream = fs.createWriteStream(logFile, { flags: 'w' });
       logStream.on('error', () => {});
-      logStream.write(
-        `\n=== Round ${roundNumber} | ${model.label} (${model.id}) [${model.provider} effort=${effort}] | agentId=${agentId} | maxSteps=${maxStepsPerRound} | timeout=${timeoutSec}s | ${new Date().toISOString()} ===\n`
+      writeLogBounded(
+        `=== Round ${roundNumber} | ${model.label} (${model.id}) [${model.provider} effort=${effort}] | agentId=${agentId} | maxSteps=${maxStepsPerRound} | timeout=${timeoutSec}s | ${new Date().toISOString()} ===\n`
       );
     } catch {
       logStream = undefined;
@@ -747,30 +820,36 @@ export class AgyRunner {
     );
 
     const maxFollowupCalls = Math.max(1, maxStepsPerRound - 1);
+    const idArgsHint =
+      model.provider === 'agy'
+        ? `"agent_id": "${agentId}", "agent_token": "${agentToken}"`
+        : `"agent_id": "${agentId}"`;
     const prompt = [
       `You are "${model.label}", competing autonomously in Round ${roundNumber} of GeoGuessr MCP Arena.`,
-      `CRITICAL IDENTITY RULE: On EVERY call to the geoguessr-arena MCP server (get_game_state, look_around, pan_and_zoom, move, return_to_start, submit_guess), you MUST pass agent_id: "${agentId}".`,
+      model.provider === 'agy'
+        ? `CRITICAL IDENTITY RULE: On EVERY call to the geoguessr-arena MCP server (get_game_state, look_around, pan_and_zoom, move, return_to_start, submit_guess), you MUST pass agent_id: "${agentId}" and agent_token: "${agentToken}".`
+        : `CRITICAL IDENTITY RULE: On EVERY call to the geoguessr-arena MCP server (get_game_state, look_around, pan_and_zoom, move, return_to_start, submit_guess), you MUST pass agent_id: "${agentId}".`,
       `FAIR PLAY RULE: Rely ONLY on the street-view images and compass metadata returned by geoguessr-arena MCP tools. Do NOT run shell commands, read local workspace files, or search outside tools.`,
       `STRICT BUDGET & PACING: You have a hard cap of ${maxStepsPerRound} exploration calls (look_around / pan_and_zoom / move combined) and a ${timeoutSec}s round timer (every response includes agentBudget.remainingExplorationCalls and agentBudget.runnerSecondsRemaining).`,
       `Be brisk and decisive: do 1 look_around, then at most 1-${maxFollowupCalls} targeted pan_and_zoom or move calls. Do NOT waste multiple zooms trying to read tiny blurry text.`,
       `If remainingExplorationCalls hits 0, runnerSecondsRemaining drops below 35s, or any tool returns TIME WARNING or step limit reached, IMMEDIATELY call submit_guess with your best coordinates.`,
       `INSTRUCTIONS:`,
-      `1. Call get_game_state with { "agent_id": "${agentId}" }.`,
-      `2. Call look_around with { "agent_id": "${agentId}" } to view your starting scene.`,
+      `1. Call get_game_state with { ${idArgsHint} }.`,
+      `2. Call look_around with { ${idArgsHint} } to view your starting scene.`,
       `3. Optionally make 1-${maxFollowupCalls} focused pan_and_zoom or move calls to inspect signs, language, driving side, architecture, and sun angle.`,
-      `4. Call submit_guess with { "agent_id": "${agentId}", "latitude": <number>, "longitude": <number>, "reasoning": "<concise summary of visual clues observed>", "wager": <optional integer chip wager when bettingEnabled is true> } well before timeout.`,
+      `4. Call submit_guess with { ${idArgsHint}, "latitude": <number>, "longitude": <number>, "reasoning": "<concise summary of visual clues observed>", "wager": <optional integer chip wager when bettingEnabled is true> } well before timeout.`,
     ].join('\n');
 
-    const backendUrl = `http://localhost:${this.config.port}`;
+    const backendUrl = `http://127.0.0.1:${this.config.port}`;
     const mcpEntry = resolveMcpServerDistEntry();
-    const sharedEnv: NodeJS.ProcessEnv = {
-      ...process.env,
+    const sharedEnv = buildSafeChildEnv(model.provider, {
       GEOGUESSR_AGENT_ID: agentId,
+      GEOGUESSR_AGENT_TOKEN: agentToken,
       GEOGUESSR_AGENT_NAME: model.label,
       GEOGUESSR_AGENT_MODEL: model.id,
       GEOGUESSR_ROOM_CODE: roomCode,
       GAME_BACKEND_URL: backendUrl,
-    };
+    });
 
     const tempFiles: string[] = [];
     let providerArgs: string[] = [];
@@ -787,6 +866,7 @@ export class AgyRunner {
         cliModelId,
         '--mode',
         'auto',
+        '--sandbox',
         '--dangerously-skip-permissions',
         '--disable-slash-commands',
         '--print-timeout',
@@ -814,9 +894,14 @@ export class AgyRunner {
                   backendUrl,
                   '--agent-id',
                   agentId,
+                  '--room-code',
+                  roomCode,
+                  '--agent-token',
+                  agentToken,
                 ],
                 env: {
                   GEOGUESSR_AGENT_ID: agentId,
+                  GEOGUESSR_AGENT_TOKEN: agentToken,
                   GEOGUESSR_AGENT_NAME: model.label,
                   GEOGUESSR_AGENT_MODEL: model.id,
                   GEOGUESSR_ROOM_CODE: roomCode,
@@ -827,7 +912,8 @@ export class AgyRunner {
           },
           null,
           2
-        )
+        ),
+        { mode: 0o600 }
       );
       tempFiles.push(mcpConfigPath);
       providerArgs = [
@@ -856,6 +942,10 @@ export class AgyRunner {
         backendUrl,
         '--agent-id',
         agentId,
+        '--room-code',
+        roomCode,
+        '--agent-token',
+        agentToken,
       ];
       providerArgs = [
         'exec',
@@ -890,12 +980,12 @@ export class AgyRunner {
 
     let stderrTail = '';
     child.stdout?.on('data', (chunk) => {
-      logStream?.write(chunk);
+      writeLogBounded(chunk);
     });
     child.stderr?.on('data', (chunk) => {
       const text = chunk.toString();
       stderrTail = (stderrTail + text).slice(-500);
-      logStream?.write(`[stderr] ${text}`);
+      writeLogBounded(`[stderr] ${text}`);
     });
 
     const timer = setTimeout(() => {

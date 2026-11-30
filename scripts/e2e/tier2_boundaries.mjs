@@ -727,5 +727,191 @@ export function getTier2Tests(_ctx) {
         }
       },
     },
+    {
+      id: 'T2-SEC-17',
+      tier: 2,
+      featureIds: ['F1', 'F2', 'F3', 'F6', 'F11'],
+      title: 'Security & Multiplayer Rematch Guards: Cross-Origin 403, Agent Token Auth, Active POV Gate & Peer Preservation',
+      kind: 'api',
+      requiresBrowser: false,
+      requiresMcp: true,
+      run: async (helpers) => {
+        // 1. Cross-origin CSRF guard on backend REST, WS, and MCP HTTP bridge
+        const evilApi = await helpers.apiFetch('/api/match/new', {
+          headers: { Origin: 'https://evil.example.com' },
+          body: { mode: 'solo', totalRounds: 3, provider: 'open' },
+        });
+        assert.equal(evilApi.status, 403, `Expected 403 for untrusted Origin on /api, got ${evilApi.status}`);
+
+        const evilMcp = await helpers.apiFetch(`${helpers.mcpHttpUrl}/mcp`, {
+          headers: { Origin: 'https://evil.example.com' },
+          body: { jsonrpc: '2.0', method: 'initialize', id: 1 },
+        });
+        assert.equal(evilMcp.status, 403, `Expected 403 for untrusted Origin on MCP HTTP bridge, got ${evilMcp.status}`);
+
+        const unauthAgy = await helpers.apiFetch('/api/agy/trigger', {
+          body: {},
+        });
+        assert.equal(unauthAgy.status, 403, `Expected 403 for unauthenticated /api/agy/trigger, got ${unauthAgy.status}`);
+
+        // 2. Per-agent bearer token enforcement + active-round POV anti-cheat
+        const ffaRoom = await helpers.apiFetch('/api/rooms', {
+          headers: { 'X-Session-Auto': '1' },
+          body: {
+            mode: 'ffa',
+            locationMode: 'standard',
+            totalRounds: 3,
+            provider: 'open',
+            playerId: 'sec17_host',
+            humanName: 'Sec17Host',
+            autoStart: true,
+          },
+        });
+        assert.ok(ffaRoom.ok);
+        const ffaCode = ffaRoom.data.roomCode;
+        const ffaToken = ffaRoom.data.sessionToken;
+        helpers.onCleanup(() =>
+          helpers
+            .apiFetch(`/api/rooms/${encodeURIComponent(ffaCode)}/leave`, {
+              headers: { 'X-Session-Token': ffaToken },
+              body: { playerId: 'sec17_host' },
+            })
+            .catch(() => {})
+        );
+
+        const regAgent = await helpers.apiFetch('/api/agents/register', {
+          body: {
+            name: 'ProtectedBot',
+            model: 'sec-test-model',
+            roomCode: ffaCode,
+          },
+        });
+        assert.ok(regAgent.ok, `Expected agent register ok, got ${regAgent.status}`);
+        const agentId = regAgent.data.id;
+        const agentToken = regAgent.data.agentToken;
+        assert.ok(agentToken && agentToken.startsWith('agt_'), 'Expected agentToken on registration');
+
+        // Public match payload must NEVER expose agentToken
+        const pubMatch = await helpers.apiFetch(
+          `/api/match?roomCode=${encodeURIComponent(ffaCode)}&playerId=sec17_host`,
+          { headers: { 'X-Session-Token': ffaToken } }
+        );
+        assert.ok(pubMatch.ok);
+        assert.equal(
+          pubMatch.text.includes(agentToken),
+          false,
+          'Public /api/match leaked secret agentToken'
+        );
+
+        // Spoofed guess / disconnect without X-Agent-Token must fail with 403
+        const spoofGuess = await helpers.apiFetch(`/api/agents/${encodeURIComponent(agentId)}/guess`, {
+          body: { latitude: 0, longitude: 0, reasoning: 'sabotage' },
+        });
+        assert.equal(spoofGuess.status, 403, `Expected 403 for unauthenticated agent guess, got ${spoofGuess.status}`);
+
+        const spoofDel = await helpers.apiFetch(`/api/agents/${encodeURIComponent(agentId)}`, {
+          method: 'DELETE',
+        });
+        assert.equal(spoofDel.status, 403, `Expected 403 for unauthenticated agent DELETE, got ${spoofDel.status}`);
+
+        // Active-round AI POV viewport.jpg in non-spectator mode must return 403
+        const activePov = await helpers.apiFetch(`/api/agents/${encodeURIComponent(agentId)}/viewport.jpg`);
+        assert.equal(activePov.status, 403, `Expected 403 for active-round AI POV in FFA, got ${activePov.status}`);
+
+        // Authorized agent guess with X-Agent-Token succeeds
+        const authGuess = await helpers.apiFetch(`/api/agents/${encodeURIComponent(agentId)}/guess`, {
+          headers: { 'X-Agent-Token': agentToken },
+          body: { latitude: 35.68, longitude: 139.76, reasoning: 'legitimate guess' },
+        });
+        assert.ok(authGuess.ok, `Expected authorized agent guess ok, got ${authGuess.status}`);
+
+        // 3. Multiplayer PvP non-host guards & rematch peer preservation
+        const pvpRoom = await helpers.apiFetch('/api/rooms', {
+          headers: { 'X-Session-Auto': '1' },
+          body: {
+            mode: 'pvp',
+            locationMode: 'standard',
+            totalRounds: 3,
+            provider: 'open',
+            playerId: 'rematch_host',
+            humanName: 'RematchHost',
+            autoStart: false,
+          },
+        });
+        assert.ok(pvpRoom.ok);
+        const pvpCode = pvpRoom.data.roomCode;
+        const pvpHostTok = pvpRoom.data.sessionToken;
+        helpers.onCleanup(() =>
+          helpers
+            .apiFetch(`/api/rooms/${encodeURIComponent(pvpCode)}/leave`, {
+              headers: { 'X-Session-Token': pvpHostTok },
+              body: { playerId: 'rematch_host' },
+            })
+            .catch(() => {})
+        );
+
+        const joinedPeer = await helpers.apiFetch(`/api/rooms/${encodeURIComponent(pvpCode)}/join`, {
+          headers: { 'X-Session-Auto': '1' },
+          body: { playerId: 'rematch_peer', playerName: 'RematchPeer' },
+        });
+        assert.ok(joinedPeer.ok);
+        const pvpPeerTok = joinedPeer.data.sessionToken;
+        helpers.onCleanup(() =>
+          helpers
+            .apiFetch(`/api/rooms/${encodeURIComponent(pvpCode)}/leave`, {
+              headers: { 'X-Session-Token': pvpPeerTok },
+              body: { playerId: 'rematch_peer' },
+            })
+            .catch(() => {})
+        );
+
+        // Non-host guest cannot stop AI or overwrite room rules
+        const guestStop = await helpers.apiFetch('/api/agy/stop', {
+          headers: { 'X-Session-Token': pvpPeerTok },
+          body: { roomCode: pvpCode, playerId: 'rematch_peer' },
+        });
+        assert.equal(guestStop.status, 403, `Expected 403 for non-host /api/agy/stop, got ${guestStop.status}`);
+
+        const guestWipe = await helpers.apiFetch('/api/match/new', {
+          headers: { 'X-Session-Token': pvpPeerTok },
+          body: { roomCode: pvpCode, playerId: 'rematch_peer', mode: 'pvp', totalRounds: 3, provider: 'open' },
+        });
+        assert.equal(guestWipe.status, 403, `Expected 403 for non-host /api/match/new on room, got ${guestWipe.status}`);
+
+        // Host reconfiguring / starting rematch preserves joined peer in room.humans
+        const hostRematch = await helpers.apiFetch('/api/match/new', {
+          headers: { 'X-Session-Token': pvpHostTok },
+          body: {
+            roomCode: pvpCode,
+            playerId: 'rematch_host',
+            humanName: 'RematchHost',
+            mode: 'pvp',
+            totalRounds: 3,
+            provider: 'open',
+            autoStart: true,
+          },
+        });
+        assert.ok(hostRematch.ok, `Expected host rematch ok, got ${hostRematch.status}`);
+        assert.equal(
+          hostRematch.data.humans.length,
+          2,
+          `Expected both host and peer preserved across rematch, got ${hostRematch.data.humans.length}`
+        );
+
+        const peerGuessAfterRematch = await helpers.apiFetch('/api/human/guess', {
+          headers: { 'X-Session-Token': pvpPeerTok },
+          body: {
+            roomCode: pvpCode,
+            playerId: 'rematch_peer',
+            latitude: 48.85,
+            longitude: 2.35,
+          },
+        });
+        assert.ok(
+          peerGuessAfterRematch.ok,
+          `Expected preserved peer to submit guess cleanly after rematch, got ${peerGuessAfterRematch.status}: ${peerGuessAfterRematch.text}`
+        );
+      },
+    },
   ];
 }

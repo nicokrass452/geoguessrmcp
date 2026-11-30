@@ -13,6 +13,7 @@ export interface SpectatorStageProps {
   agents: PlayerInfo[];
   bettingEnabled: boolean;
   agyRunner?: AgyRunnerStatus;
+  isHost?: boolean;
   onSummonAi: () => void;
   onForceEndRound: () => void;
 }
@@ -24,6 +25,7 @@ export function SpectatorStage({
   agents,
   bettingEnabled,
   agyRunner,
+  isHost = true,
   onSummonAi,
   onForceEndRound,
 }: SpectatorStageProps) {
@@ -57,28 +59,30 @@ export function SpectatorStage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            {agyRunner?.available && roundStatus === 'active' && (
-              <button
-                type="button"
-                onClick={onSummonAi}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#ff7a2f] px-4 py-2 text-sm font-medium text-[#1f0e03] hover:bg-[#ff8d4d] transition"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Re-summon AI</span>
-              </button>
-            )}
-            {roundStatus === 'active' && (
-              <button
-                type="button"
-                onClick={onForceEndRound}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#1a1e28] px-4 py-2 text-sm font-semibold text-[#eef0f5] hover:bg-[#222734] transition"
-              >
-                <FastForward className="h-3.5 w-3.5 text-[#a3a9b8]" />
-                <span>End round now</span>
-              </button>
-            )}
-          </div>
+          {isHost && (
+            <div className="flex items-center gap-2.5">
+              {agyRunner?.available && roundStatus === 'active' && (
+                <button
+                  type="button"
+                  onClick={onSummonAi}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#ff7a2f] px-4 py-2 text-sm font-medium text-[#1f0e03] hover:bg-[#ff8d4d] transition"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>Re-summon AI</span>
+                </button>
+              )}
+              {roundStatus === 'active' && (
+                <button
+                  type="button"
+                  onClick={onForceEndRound}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#1a1e28] px-4 py-2 text-sm font-semibold text-[#eef0f5] hover:bg-[#222734] transition"
+                >
+                  <FastForward className="h-3.5 w-3.5 text-[#a3a9b8]" />
+                  <span>End round now</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Multi-POV Grid */}

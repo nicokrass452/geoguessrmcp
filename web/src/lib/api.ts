@@ -61,6 +61,10 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...((init?.headers as Record<string, string>) || {}),
     },
   });
+  const issuedToken = res.headers.get('x-session-token')?.trim();
+  if (issuedToken) {
+    setSessionToken(issuedToken);
+  }
   const text = await res.text();
   if (!text.trim()) {
     throw new Error('Backend is starting or restarting — retrying...');
@@ -221,6 +225,15 @@ export const api = {
     requestJson<PublicGameState>('/api/human/return-to-start', {
       method: 'POST',
       body: JSON.stringify({
+        playerId: getSessionPlayerId(),
+        roomCode: getSessionRoomCode() || undefined,
+      }),
+    }),
+  updateHumanProfile: (name: string) =>
+    requestJson<PublicGameState>('/api/human/profile', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
         playerId: getSessionPlayerId(),
         roomCode: getSessionRoomCode() || undefined,
       }),

@@ -9,7 +9,7 @@ import { loadServerConfig } from './config.js';
 import { AgyRunner } from './agyRunner.js';
 import { GameEngine } from './gameEngine.js';
 import { createApiRouter } from './routes/api.js';
-import { SessionAuth } from './sessionAuth.js';
+import { isTrustedOrigin, SessionAuth } from './sessionAuth.js';
 import { WsHub } from './wsHub.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,8 +31,38 @@ ensureLocalhostNoProxy();
 async function main() {
   const config = loadServerConfig();
   const app = express();
-  app.use(cors());
-  app.use(express.json({ limit: '2mb' }));
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    const origin = req.header('origin');
+    if (origin && !isTrustedOrigin(origin, req.header('host'), config.allowedOrigins)) {
+      res.status(403).json({ error: 'Cross-origin request blocked' });
+      return;
+    }
+    next();
+  });
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (isTrustedOrigin(origin, undefined, config.allowedOrigins)) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
+      methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Player-Id',
+        'X-Room-Code',
+        'X-Session-Token',
+        'X-Session-Auto',
+        'X-Agent-Token',
+      ],
+      exposedHeaders: ['X-Session-Token'],
+    })
+  );
+  app.use(express.json({ limit: '512kb' }));
 
   const wsHub = new WsHub();
   const engine = new GameEngine(config, wsHub);
@@ -46,6 +76,7 @@ async function main() {
     onRoundEnded: (roundNum, roomCode) =>
       agyRunner.onRoundEnded(roundNum, roomCode),
     onMatchReset: (roomCode) => agyRunner.onMatchReset(roomCode),
+    onRoomPruned: (roomCode) => agyRunner.onRoomPruned(roomCode),
     getAgyStatus: (roomCode) => agyRunner.getStatus(roomCode),
   });
   await Promise.all([engine.init(), agyRunner.refreshDiscoveredModels()]);
@@ -73,7 +104,13 @@ async function main() {
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 256 * 1024,
+    handleProtocols: (protocols) =>
+      protocols.has('geoarena-v1') ? 'geoarena-v1' : false,
+  });
   wsHub.attach(
     wss,
     (socket, meta) => {
@@ -97,12 +134,18 @@ async function main() {
       }
     },
     (tok) => sessionAuth.verifyToken(tok)?.playerId ?? null,
-    (roomCode, playerId) => engine.isTokenBoundPlayer(roomCode, playerId)
+    (roomCode, playerId) => engine.isTokenBoundPlayer(roomCode, playerId),
+    {
+      allowedOrigins: config.allowedOrigins,
+      extractProtocolToken: (hdr) => sessionAuth.extractTokenFromWsProtocols(hdr),
+      verifyAgentToken: (agentId, tok) =>
+        engine.verifyAgentTokenOrAllowUnregistered(agentId, tok),
+    }
   );
 
-  server.listen(config.port, () => {
+  server.listen(config.port, config.host, () => {
     console.log(
-      `[GeoGuessr-MCP Backend] Listening on http://localhost:${config.port} (WebSocket at ws://localhost:${config.port}/ws)`
+      `[GeoGuessr-MCP Backend] Listening on http://${config.host}:${config.port} (WebSocket at ws://${config.host}:${config.port}/ws)`
     );
     console.log(
       `[GeoGuessr-MCP Backend] Provider mode: ${config.defaultProvider} | Mapillary: ${
