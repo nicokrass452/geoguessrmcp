@@ -22,7 +22,6 @@ export interface GuessingMiniMapProps {
   myGuess: PlayerGuess | null;
   agents: PlayerInfo[];
   submitting: boolean;
-  isHost?: boolean;
   onSubmitGuess: (lat: number, lng: number, wager?: number) => void;
   onForceEndRound: () => void;
   bettingEnabled?: boolean;
@@ -63,7 +62,6 @@ export function GuessingMiniMap({
   myGuess,
   agents,
   submitting,
-  isHost = true,
   onSubmitGuess,
   onForceEndRound,
   bettingEnabled = false,
@@ -76,11 +74,10 @@ export function GuessingMiniMap({
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
 
-  const [collapsed, setCollapsed] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth < 768
-  );
+  const [collapsed, setCollapsed] = useState(false);
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [selectedCoords, setSelectedCoords] = useState<{
     lat: number;
     lng: number;
@@ -150,8 +147,6 @@ export function GuessingMiniMap({
       minZoom: 1,
       worldCopyJump: true,
       attributionControl: false,
-      zoomAnimation: false,
-      markerZoomAnimation: false,
     });
 
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -219,20 +214,18 @@ export function GuessingMiniMap({
       });
       el.removeEventListener('click', onDomClickCapture, { capture: true });
       ro.disconnect();
-      map.stop();
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
     };
   }, []);
 
-  const expanded = !collapsed && (pinnedOpen || maximized);
+  const expanded = !collapsed && (hovered || pinnedOpen || maximized);
 
   useEffect(() => {
-    mapRef.current?.invalidateSize({ animate: false });
     const timer = setTimeout(() => {
       mapRef.current?.invalidateSize({ animate: false });
-    }, 120);
+    }, 240);
     return () => clearTimeout(timer);
   }, [expanded, collapsed, maximized, bettingEnabled, hasGuessed]);
 
@@ -329,7 +322,9 @@ export function GuessingMiniMap({
   return (
     <div
       data-testid="guess-minimap"
-      className={`geo-glass absolute bottom-4 right-4 z-30 flex max-h-[calc(100vh-6rem)] max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0 shadow-2xl select-none transition-[border-color,opacity] duration-200 ${boxSizeClass}`}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className={`geo-glass absolute bottom-4 right-4 z-30 flex max-h-[calc(100vh-6rem)] max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0 shadow-2xl transition-[border-color,opacity] duration-200 ${boxSizeClass}`}
     >
       {collapsed ? (
         <button
@@ -349,19 +344,9 @@ export function GuessingMiniMap({
           <div className="relative min-h-0 flex-1">
             <div ref={mapDivRef} className="h-full w-full" />
 
-            <a
-              href="https://www.openstreetmap.org/copyright"
-              target="_blank"
-              rel="noreferrer"
-              className="absolute bottom-1 left-1.5 z-[420] rounded bg-[#0b0d14]/70 px-1.5 py-0.5 text-[10px] text-[#8a91a3] hover:text-white"
-            >
-              © OpenStreetMap
-            </a>
-
             <div className="absolute top-2.5 right-2.5 z-[450] flex items-center gap-1.5">
               <button
                 type="button"
-                aria-label={maximized ? 'Restore map' : 'Maximize map'}
                 onClick={() => setMaximized((m) => !m)}
                 title={maximized ? 'Restore map' : 'Maximize map'}
                 className="grid h-8 w-8 place-items-center rounded-lg bg-[#0b0d14]/85 text-[#eef0f5] border border-white/15 hover:bg-[#1a1e28] transition"
@@ -374,7 +359,6 @@ export function GuessingMiniMap({
               </button>
               <button
                 type="button"
-                aria-label={pinnedOpen ? 'Unpin map size' : 'Pin map expanded'}
                 onClick={() => setPinnedOpen((p) => !p)}
                 title={pinnedOpen ? 'Unpin map size' : 'Pin map expanded'}
                 className={`grid h-8 w-8 place-items-center rounded-lg border transition ${
@@ -387,7 +371,6 @@ export function GuessingMiniMap({
               </button>
               <button
                 type="button"
-                aria-label="Collapse map"
                 onClick={() => setCollapsed(true)}
                 title="Collapse map"
                 className="grid h-8 w-8 place-items-center rounded-lg bg-[#0b0d14]/85 text-[#eef0f5] border border-white/15 hover:bg-[#1a1e28] transition"
@@ -411,7 +394,7 @@ export function GuessingMiniMap({
                     {waitingSummaryText ? ` · ${waitingSummaryText}` : ''}
                   </span>
                 </div>
-                {isHost && waitingCount > 0 && (
+                {waitingCount > 0 && (
                   <button
                     type="button"
                     onClick={onForceEndRound}
@@ -428,7 +411,7 @@ export function GuessingMiniMap({
                     <div className="flex items-center justify-between text-xs">
                       <span className="flex items-center gap-1.5 font-semibold text-white">
                         <Coins className="h-3.5 w-3.5 text-[#a3a9b8]" />
-                        <span>Confidence Bet</span>
+                        <span>Wager</span>
                       </span>
                       <span className="font-mono text-xs font-medium text-[#e3b65c]">
                         {safeChips.toLocaleString()} chips
@@ -499,7 +482,7 @@ export function GuessingMiniMap({
                   type="button"
                   disabled={!selectedCoords || submitting}
                   onClick={handleSubmit}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#ff7a2f] px-4 py-3.5 text-[15px] font-medium text-[#1f0e03] hover:bg-[#ff8d4d] disabled:bg-[#1a1e28] disabled:text-[#8a91a3] disabled:shadow-none transition"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#ff7a2f] px-4 py-3.5 text-[16px] font-medium text-[#1f0e03] hover:bg-[#ff8d4d] disabled:bg-[#1a1e28] disabled:text-[#8a91a3] disabled:shadow-none transition"
                 >
                   <MapPin className="h-4 w-4" />
                   <span>
@@ -507,9 +490,9 @@ export function GuessingMiniMap({
                       ? 'Submitting…'
                       : selectedCoords
                         ? bettingEnabled
-                          ? `Submit Guess · Wager ${clampedWager.toLocaleString()}`
-                          : 'Submit Guess'
-                        : 'Click Map to Drop Pin'}
+                          ? `Guess · Wager ${clampedWager.toLocaleString()}`
+                          : 'Guess'
+                        : 'Click map to place pin'}
                   </span>
                   {selectedCoords && !submitting && (
                     <span className="ml-1 rounded border border-black/25 px-1.5 py-0.5 text-[11px] font-semibold opacity-75">

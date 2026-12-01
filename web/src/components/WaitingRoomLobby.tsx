@@ -42,9 +42,7 @@ export function WaitingRoomLobby({
 }: WaitingRoomLobbyProps) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [editingName, setEditingName] = useState(() =>
-    /^Player\s+[0-9A-F]{4}$/i.test(state.human.name)
-  );
+  const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(state.human.name);
   const [showAddAi, setShowAddAi] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
@@ -456,7 +454,7 @@ export function WaitingRoomLobby({
               className="inline-flex items-center gap-2 rounded-[14px] bg-[#ff7a2f] px-7 py-3.5 text-[17px] font-medium text-[#1f0e03] hover:bg-[#ff8d4d] disabled:opacity-50 transition"
             >
               <Play className="h-4 w-4 fill-current" />
-              <span>{busyAction ? 'Starting…' : 'Start Match'}</span>
+              <span>{busyAction ? 'Starting…' : 'Start game'}</span>
             </button>
           ) : (
             <div className="rounded-xl border border-white/15 bg-[#11141c] px-5 py-3 text-sm font-semibold text-[#8a91a3]">

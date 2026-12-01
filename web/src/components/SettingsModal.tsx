@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Check, Copy, RefreshCw, Settings, Terminal, X } from 'lucide-react';
 import type {
   AgyRunnerStatus,
@@ -7,11 +7,10 @@ import type {
   PanoramaProviderChoice,
 } from '@geoguessr-mcp/shared';
 import { copyTextToClipboard } from '../lib/playerSession';
-import { buildMcpSnippetHttp, buildMcpSnippetStdio } from '../lib/uiHelpers';
+import { MCP_SNIPPET_HTTP, MCP_SNIPPET_STDIO } from '../lib/uiHelpers';
 
 export interface SettingsModalProps {
   initialTab?: 'general' | 'developer';
-  roomCode?: string | null;
   humanName: string;
   provider: PanoramaProviderChoice;
   maxStepsPerRound: number;
@@ -19,7 +18,6 @@ export interface SettingsModalProps {
   health: HealthInfo | null;
   mcpStatus?: McpStatusInfo;
   agyRunner?: AgyRunnerStatus;
-  isHost?: boolean;
   onRefreshModels?: () => Promise<void> | void;
   onSaveGeneral: (patch: {
     humanName: string;
@@ -32,7 +30,6 @@ export interface SettingsModalProps {
 
 export function SettingsModal({
   initialTab = 'general',
-  roomCode,
   humanName,
   provider,
   maxStepsPerRound,
@@ -40,7 +37,6 @@ export function SettingsModal({
   health,
   mcpStatus,
   agyRunner,
-  isHost = true,
   onRefreshModels,
   onSaveGeneral,
   onClose,
@@ -52,22 +48,7 @@ export function SettingsModal({
   const [draftSteps, setDraftSteps] = useState(maxStepsPerRound);
   const [draftTimeout, setDraftTimeout] = useState(timeoutSec);
   const [copiedStdio, setCopiedStdio] = useState(false);
-  const [copiedHttp, setCopiedHttp] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-
-  const stdioSnippet = buildMcpSnippetStdio(roomCode);
-  const httpSnippet = buildMcpSnippetHttp(roomCode);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   const handleRefresh = async () => {
     if (!onRefreshModels || refreshing) return;
@@ -80,17 +61,10 @@ export function SettingsModal({
   };
 
   const handleCopyStdio = async () => {
-    const ok = await copyTextToClipboard(stdioSnippet);
+    const ok = await copyTextToClipboard(MCP_SNIPPET_STDIO);
     if (!ok) return;
     setCopiedStdio(true);
     setTimeout(() => setCopiedStdio(false), 1800);
-  };
-
-  const handleCopyHttp = async () => {
-    const ok = await copyTextToClipboard(httpSnippet);
-    if (!ok) return;
-    setCopiedHttp(true);
-    setTimeout(() => setCopiedHttp(false), 1800);
   };
 
   const mcpLabel =
@@ -101,22 +75,12 @@ export function SettingsModal({
         : 'Offline';
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="settings-modal-title"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d14]/80 p-4 backdrop-blur-md"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d14]/80 p-4 backdrop-blur-md">
       <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#11141c] text-[#eef0f5] shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <Settings className="h-5 w-5 text-[#ff7a2f]" />
-            <h2 id="settings-modal-title" className="text-base font-medium">
-              Settings
-            </h2>
+            <h2 className="text-base font-medium">Settings</h2>
           </div>
           <button
             type="button"
@@ -160,14 +124,10 @@ export function SettingsModal({
           {tab === 'general' ? (
             <>
               <div>
-                <label
-                  htmlFor="settings-display-name"
-                  className="mb-1.5 block text-sm font-semibold text-[#eef0f5]"
-                >
+                <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
                   Your display name
                 </label>
                 <input
-                  id="settings-display-name"
                   type="text"
                   maxLength={40}
                   value={draftName}
@@ -177,14 +137,10 @@ export function SettingsModal({
               </div>
 
               <div>
-                <label
-                  htmlFor="settings-image-source"
-                  className="mb-1.5 block text-sm font-semibold text-[#eef0f5]"
-                >
-                  Default street image source (new matches)
+                <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
+                  Default street image source
                 </label>
                 <select
-                  id="settings-image-source"
                   value={draftProvider}
                   onChange={(e) =>
                     setDraftProvider(e.target.value as PanoramaProviderChoice)
@@ -193,41 +149,31 @@ export function SettingsModal({
                 >
                   <option value="auto">Auto (best available)</option>
                   <option value="open">Open 360° Procedural</option>
-                  <option value="wikimedia">
-                    Wikimedia Commons 360°{' '}
-                    {health?.configuredProviders.wikimedia
-                      ? '(Configured)'
-                      : '(Procedural fallback)'}
-                  </option>
+                  <option value="wikimedia">Wikimedia Commons 360°</option>
                   <option value="mapillary">
                     Mapillary 360°{' '}
                     {health?.configuredProviders.mapillary
                       ? '(Configured)'
-                      : '(Needs token — procedural fallback)'}
+                      : '(Needs token)'}
                   </option>
                   <option value="google">
                     Google Street View{' '}
                     {health?.configuredProviders.google
                       ? '(Configured)'
-                      : '(Needs API key — procedural fallback)'}
+                      : '(Needs API key)'}
                   </option>
                 </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label
-                    htmlFor="settings-ai-moves"
-                    className="mb-1.5 block text-sm font-semibold text-[#eef0f5]"
-                  >
+                  <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
                     AI move limit per round
                   </label>
                   <select
-                    id="settings-ai-moves"
-                    disabled={!isHost}
                     value={String(draftSteps)}
                     onChange={(e) => setDraftSteps(Number(e.target.value))}
-                    className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none disabled:opacity-50"
+                    className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none"
                   >
                     <option value="3">3 moves</option>
                     <option value="5">5 moves</option>
@@ -239,18 +185,13 @@ export function SettingsModal({
                 </div>
 
                 <div>
-                  <label
-                    htmlFor="settings-ai-timeout"
-                    className="mb-1.5 block text-sm font-semibold text-[#eef0f5]"
-                  >
+                  <label className="mb-1.5 block text-sm font-semibold text-[#eef0f5]">
                     AI turn timeout
                   </label>
                   <select
-                    id="settings-ai-timeout"
-                    disabled={!isHost}
                     value={String(draftTimeout)}
                     onChange={(e) => setDraftTimeout(Number(e.target.value))}
-                    className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none disabled:opacity-50"
+                    className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3.5 py-2.5 text-sm text-[#eef0f5] focus:border-[#ff7a2f] focus:outline-none"
                   >
                     <option value="60">60 seconds</option>
                     <option value="120">120 seconds</option>
@@ -259,11 +200,6 @@ export function SettingsModal({
                   </select>
                 </div>
               </div>
-              {!isHost && (
-                <p className="text-xs text-[#8a91a3]">
-                  AI move limit and timeout for the active room are controlled by the host.
-                </p>
-              )}
             </>
           ) : (
             <div className="space-y-4 text-sm">
@@ -357,8 +293,8 @@ export function SettingsModal({
                   Streamable HTTP &amp; SSE.
                 </p>
                 <div className="relative">
-                  <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b0d14] p-3 pr-20 font-mono text-xs text-[#a3a9b8] select-text">
-                    {stdioSnippet}
+                  <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b0d14] p-3 font-mono text-xs text-[#a3a9b8]">
+                    {MCP_SNIPPET_STDIO}
                   </pre>
                   <button
                     type="button"
@@ -378,28 +314,9 @@ export function SettingsModal({
                     )}
                   </button>
                 </div>
-                <div className="relative">
-                  <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b0d14] p-3 pr-20 font-mono text-xs text-[#a3a9b8] select-text">
-                    {httpSnippet}
-                  </pre>
-                  <button
-                    type="button"
-                    onClick={handleCopyHttp}
-                    className="absolute top-2.5 right-2.5 flex items-center gap-1 rounded-lg border border-white/15 bg-[#1a1e28] px-2.5 py-1 text-xs font-semibold text-[#eef0f5] hover:bg-[#222734] transition"
-                  >
-                    {copiedHttp ? (
-                      <>
-                        <Check className="h-3 w-3 text-[#ff7a2f]" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        <span>Copy</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+                <pre className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b0d14] p-3 font-mono text-xs text-[#a3a9b8]">
+                  {MCP_SNIPPET_HTTP}
+                </pre>
               </div>
             </div>
           )}

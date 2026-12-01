@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ChevronDown, ChevronUp, Coins, Globe2, Play, Users, X } from 'lucide-react';
 import type {
   AgyRunnerStatus,
   GameMode,
   HealthInfo,
   LocationMode,
-  MatchStatus,
   ModelEffortLevel,
   PanoramaProviderChoice,
 } from '@geoguessr-mcp/shared';
@@ -25,7 +24,6 @@ interface LobbyModalProps {
   initialDuration: number | null;
   initialProvider: PanoramaProviderChoice;
   initialHumanName: string;
-  initialMatchStatus?: MatchStatus;
   agyRunner?: AgyRunnerStatus;
   health: HealthInfo | null;
   starting: boolean;
@@ -41,7 +39,6 @@ export function LobbyModal({
   initialDuration,
   initialProvider,
   initialHumanName,
-  initialMatchStatus,
   agyRunner,
   health,
   starting,
@@ -68,9 +65,6 @@ export function LobbyModal({
   const [maxStepsPerRound, setMaxStepsPerRound] = useState<number>(
     agyRunner?.maxStepsPerRound ?? 5
   );
-  const [timeoutSec, setTimeoutSec] = useState<number>(
-    agyRunner?.timeoutSec ?? 120
-  );
   const [selectedModels, setSelectedModels] = useState<string[]>(
     agyRunner?.selectedModels && agyRunner.selectedModels.length > 0
       ? agyRunner.selectedModels
@@ -83,17 +77,6 @@ export function LobbyModal({
     Record<string, ModelEffortLevel>
   >(agyRunner?.modelEfforts ?? {});
   const [advancedOpen, setAdvancedOpen] = useState(false);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   const availableModels =
     agyRunner?.availableModels && agyRunner.availableModels.length > 0
@@ -130,26 +113,15 @@ export function LobbyModal({
   ) as ModelEffortLevel[];
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="lobby-modal-title"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d14]/80 p-4 backdrop-blur-md"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d14]/80 p-4 backdrop-blur-md">
       <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#11141c] text-[#eef0f5] shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <Globe2 className="h-5 w-5 text-[#ff7a2f]" />
-            <h2 id="lobby-modal-title" className="text-base font-medium">
-              {initialMatchStatus === 'lobby' ? 'Edit room rules' : 'Change settings'}
-            </h2>
+            <h2 className="text-base font-medium">Change settings</h2>
           </div>
           <button
             type="button"
-            aria-label="Close settings"
             onClick={onClose}
             className="rounded-lg p-1.5 text-[#8a91a3] hover:bg-[#1a1e28] hover:text-white transition"
           >
@@ -159,14 +131,10 @@ export function LobbyModal({
 
         <div className="flex-1 overflow-y-auto custom-scrollbar space-y-4 p-5 text-sm">
           <div>
-            <label
-              htmlFor="lobby-human-name"
-              className="mb-1.5 block font-semibold text-[#eef0f5]"
-            >
+            <label className="mb-1.5 block font-semibold text-[#eef0f5]">
               Your name
             </label>
             <input
-              id="lobby-human-name"
               type="text"
               value={humanName}
               onChange={(e) => setHumanName(e.target.value)}
@@ -277,33 +245,34 @@ export function LobbyModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label
-                htmlFor="lobby-location-mode"
-                className="mb-1.5 block font-semibold text-[#eef0f5]"
-              >
+              <label className="mb-1.5 block font-semibold text-[#eef0f5]">
                 Map
               </label>
               <select
-                id="lobby-location-mode"
                 value={locationMode}
                 onChange={(e) =>
                   setLocationMode(e.target.value as LocationMode)
                 }
                 className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3 py-2.5 text-sm text-white focus:border-[#ff7a2f] focus:outline-none"
               >
-                <option value="standard">Standard · Whole world</option>
-                <option value="big_cities">Big Cities Only</option>
-                <option value="mountain_regions">Mountain Regions Only</option>
+                <option value="standard">
+                  Whole world
+                </option>
+                <option value="big_cities">
+                  Big cities
+                </option>
+                <option value="mountain_regions">
+                  Mountains
+                </option>
               </select>
             </div>
 
             <div>
-              <span className="mb-1.5 block font-semibold text-[#eef0f5]">
+              <label className="mb-1.5 block font-semibold text-[#eef0f5]">
                 Betting
-              </span>
+              </label>
               <button
                 type="button"
-                aria-pressed={bettingEnabled}
                 onClick={() => setBettingEnabled((v) => !v)}
                 className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm font-medium transition ${
                   bettingEnabled
@@ -322,15 +291,14 @@ export function LobbyModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <span className="mb-1.5 block font-semibold text-[#eef0f5]">
+              <label className="mb-1.5 block font-semibold text-[#eef0f5]">
                 Rounds
-              </span>
+              </label>
               <div className="flex gap-1.5">
                 {[3, 5, 10].map((r) => (
                   <button
                     key={r}
                     type="button"
-                    aria-pressed={totalRounds === r}
                     onClick={() => setTotalRounds(r)}
                     className={`flex-1 rounded-xl border py-2 text-sm font-medium transition ${
                       totalRounds === r
@@ -345,14 +313,10 @@ export function LobbyModal({
             </div>
 
             <div>
-              <label
-                htmlFor="lobby-round-duration"
-                className="mb-1.5 block font-semibold text-[#eef0f5]"
-              >
+              <label className="mb-1.5 block font-semibold text-[#eef0f5]">
                 Time per round
               </label>
               <select
-                id="lobby-round-duration"
                 value={
                   roundDurationSec === null ? 'none' : String(roundDurationSec)
                 }
@@ -364,7 +328,6 @@ export function LobbyModal({
                 className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3 py-2.5 text-sm text-white focus:border-[#ff7a2f] focus:outline-none"
               >
                 <option value="none">No limit</option>
-                <option value="10">10s</option>
                 <option value="30">30s</option>
                 <option value="60">1 min</option>
                 <option value="120">2 min</option>
@@ -376,16 +339,10 @@ export function LobbyModal({
           <div className="rounded-xl border border-white/10 bg-[#0b0d14]/50 overflow-hidden">
             <button
               type="button"
-              aria-expanded={advancedOpen}
               onClick={() => setAdvancedOpen((v) => !v)}
               className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-semibold text-[#8a91a3] hover:text-white"
             >
-              <span>
-                Advanced{' '}
-                <span className="font-normal text-[#8a91a3]/80">
-                  · Image source, AI move limit &amp; timeout
-                </span>
-              </span>
+              <span>Advanced <span className="font-normal text-[#8a91a3]/80">· Image source, AI move limit</span></span>
               {advancedOpen ? (
                 <ChevronUp className="h-4 w-4" />
               ) : (
@@ -393,16 +350,12 @@ export function LobbyModal({
               )}
             </button>
             {advancedOpen && (
-              <div className="border-t border-white/10 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="border-t border-white/10 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label
-                    htmlFor="lobby-provider"
-                    className="mb-1 block text-xs font-semibold text-[#8a91a3]"
-                  >
+                  <label className="mb-1 block text-xs font-semibold text-[#8a91a3]">
                     Image source
                   </label>
                   <select
-                    id="lobby-provider"
                     value={provider}
                     onChange={(e) =>
                       setProvider(e.target.value as PanoramaProviderChoice)
@@ -411,35 +364,26 @@ export function LobbyModal({
                   >
                     <option value="auto">Auto (Best available)</option>
                     <option value="open">Open 360° Procedural</option>
-                    <option value="wikimedia">
-                      Wikimedia 360°{' '}
-                      {health?.configuredProviders.wikimedia
-                        ? '(Configured)'
-                        : '(Procedural fallback)'}
-                    </option>
+                    <option value="wikimedia">Wikimedia Commons 360°</option>
                     <option value="mapillary">
                       Mapillary 360°{' '}
                       {health?.configuredProviders.mapillary
                         ? '(Configured)'
-                        : '(Procedural fallback)'}
+                        : '(Needs token)'}
                     </option>
                     <option value="google">
                       Google Street View{' '}
                       {health?.configuredProviders.google
                         ? '(Configured)'
-                        : '(Procedural fallback)'}
+                        : '(Needs API key)'}
                     </option>
                   </select>
                 </div>
                 <div>
-                  <label
-                    htmlFor="lobby-step-limit"
-                    className="mb-1 block text-xs font-semibold text-[#8a91a3]"
-                  >
+                  <label className="mb-1 block text-xs font-semibold text-[#8a91a3]">
                     AI move limit
                   </label>
                   <select
-                    id="lobby-step-limit"
                     value={String(maxStepsPerRound)}
                     onChange={(e) =>
                       setMaxStepsPerRound(Number(e.target.value))
@@ -450,27 +394,6 @@ export function LobbyModal({
                     <option value="5">5 moves</option>
                     <option value="8">8 moves</option>
                     <option value="12">12 moves</option>
-                    <option value="15">15 moves</option>
-                    <option value="20">20 moves</option>
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="lobby-ai-timeout"
-                    className="mb-1 block text-xs font-semibold text-[#8a91a3]"
-                  >
-                    AI turn timeout
-                  </label>
-                  <select
-                    id="lobby-ai-timeout"
-                    value={String(timeoutSec)}
-                    onChange={(e) => setTimeoutSec(Number(e.target.value))}
-                    className="w-full rounded-xl border border-white/15 bg-[#0b0d14] px-3 py-2 text-xs text-white focus:border-[#ff7a2f] focus:outline-none"
-                  >
-                    <option value="60">60 seconds</option>
-                    <option value="120">120 seconds</option>
-                    <option value="180">180 seconds</option>
-                    <option value="240">240 seconds</option>
                   </select>
                 </div>
               </div>
@@ -504,7 +427,6 @@ export function LobbyModal({
                 provider,
                 humanName: humanName.trim() || 'You',
                 maxStepsPerRound,
-                timeoutSec,
                 selectedModels: finalModels,
                 defaultEffort,
                 modelEfforts,
@@ -514,14 +436,7 @@ export function LobbyModal({
             className="flex items-center gap-2 rounded-xl bg-[#ff7a2f] px-5 py-2 text-sm font-medium text-[#1f0e03] hover:bg-[#ff8d4d] disabled:opacity-60 transition"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
-            <span>
-              {starting
-                ? 'Saving…'
-                : initialMatchStatus === 'lobby' &&
-                    (mode === 'pvp' || mode === 'pvp_ai')
-                  ? 'Save room rules'
-                  : 'Start new match'}
-            </span>
+            <span>{starting ? 'Starting…' : 'Start new match'}</span>
           </button>
         </div>
       </div>

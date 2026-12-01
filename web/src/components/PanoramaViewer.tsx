@@ -421,7 +421,7 @@ export function PanoramaViewer({
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#0b0d14] select-none">
+    <div className="relative h-full w-full overflow-hidden bg-[#0b0d14]">
       {/* Main 360 Viewport */}
       {useMapillaryView && mapillaryImageId ? (
         <div ref={mapillaryContainerRef} className="h-full w-full" />
@@ -450,15 +450,7 @@ export function PanoramaViewer({
         <button
           type="button"
           disabled={disabled}
-          onClick={() => {
-            applyCamera(
-              initialCamera.heading,
-              initialCamera.pitch,
-              initialCamera.zoom,
-              false
-            );
-            onReturnToStart();
-          }}
+          onClick={onReturnToStart}
           title="Back to start"
           aria-label="Back to start"
           className="geo-glass grid h-11 w-11 place-items-center text-white hover:border-white/30 disabled:opacity-40 transition"
