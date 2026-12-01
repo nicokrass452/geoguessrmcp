@@ -1,14 +1,42 @@
 # GeoGuessr-MCP E2E Test Infrastructure Specification (`TEST_INFRA.md`)
 
-> **Authoritative Sources**: `ORIGINAL_REQUEST.md` (`R1`–`R3`, Acceptance Criteria) and `PROJECT.md` (`F1`–`F16`, Interface Contracts).  
+> **Authoritative Sources**: `PROJECT.md` (features `F1`–`F16`, Interface Contracts). The original requirement document `ORIGINAL_REQUEST.md` (`R1`–`R3`, Acceptance Criteria) is **not present in this repository**, so the `R1`–`R3` mapping below cannot be re-audited from a clean clone — see `PROJECT.md` §7.5.  
 > **Scope**: Opaque-box, requirement-driven End-to-End verification across REST (`/api/*`), WebSocket (`/ws`), MCP (`stdio`, Streamable HTTP `/mcp`, legacy SSE `/sse`), and Headless Browser CDP (`scripts/e2e/browser.mjs`).
+
+---
+
+## 0. Current Status (verified 2026-12-01, commit `2f656ff`)
+
+| Surface | Cases | Passed | Failed | Skipped |
+|---|---:|---:|---:|---:|
+| Tier 1 — Functional & Equivalence Classes | 21 | 15 | 6 | 0 |
+| Tier 2 — Boundaries & Negative Robustness | 19 | 14 | 5 | 0 |
+| Tier 3 — Pairwise Combinatorial | 18 | 18 | 0 | 0 |
+| Tier 4 — Real-World Scenarios (all browser) | 10 | 0 | 10 | 0 |
+| **Total** | **68** | **47** | **21** | **0** |
+
+- **Without a browser** (`--no-browser`): 47 passed, 0 failed, 21 skipped. Every REST, WebSocket and MCP (`stdio` / `/mcp` / `/sse`) case is green.
+- **With a browser** (`--with-browser`): 21 browser cases fail. All failures are selector/copy drift after the hub redesign in commit `3195a54`, not product regressions — the app itself renders and plays correctly (verified manually; see `PROJECT.md` §9).
+
+| Failing cases | Stale expectation | Current UI |
+|---|---|---|
+| `T1-UI-01`, `T1-SPV-01` | `data-testid="quick-return-home"` visible on the HUD | Exists only inside the open **Menu** → **Leave game** |
+| `T1-UI-02` | `data-testid="submode-1v1"` reachable from step 1 | Only in the setup sub-view |
+| `T1-UI-03` | `data-testid="welcome-next-step"` | Removed — home is a single screen with mode cards |
+| `T1-SPEC-01` | `data-testid="live-mcp-badge"` | Moved to the hub as `welcome-mcp-badge` |
+| `T1-SPEC-02`, `T2-BND-09`, `T2-BND-10` | `data-testid="mode-card-pvp"` | PvP is a sub-mode of **Play with friends**; cards are `mode-card-player_vs_ai/pvp_ai/spectator/solo` |
+| `T2-BND-11`, `T2-BND-12` | old copy/structure, `location-mountain_regions` at the old step | Regions render in setup as **Whole world / Big cities / Mountains** |
+| `T2-BND-15` | `data-testid="switch-to-join-room"` | Removed — join-by-code is always visible on home |
+| all 10 `T4-SCN-*` | body text `Player vs AI` / `Player vs Player` / `Player vs Player vs AI` / `Spectator` | **Quick play vs AI / Play with friends / Watch the AIs / Solo practice** |
+
+**Required fix:** update tier 1/2/4 selectors and copy to the new IA (or restore stable test hooks) and re-run `--with-browser`. The coverage inventory in §2 below reflects the **actual** implemented cases, not the original target.
 
 ---
 
 ## 1. Test Philosophy
 
 1. **Opaque-Box & Requirement-Driven**
-   - Every test derives strictly from external product requirements (`ORIGINAL_REQUEST.md` `R1`–`R3`) and published interface contracts (`PROJECT.md` § Interface Contracts).
+   - Every test derives strictly from the published interface contracts (`PROJECT.md` § Interface Contracts) and the feature inventory (`F1`–`F16`). The upstream `ORIGINAL_REQUEST.md` is no longer in the repository (§0).
    - Tests interact **exclusively** through public external boundaries: HTTP REST endpoints (`/api/*`), WebSocket frames (`/ws`), MCP tools/resources (`stdio`, `/mcp`, `/sse`), and rendered Browser DOM via Chrome/Edge DevTools Protocol (CDP).
    - Tests NEVER import internal server modules (`web/server/*`, `web/src/*`, `mcp-server/src/*`) or inspect internal React/server class state.
 
@@ -18,8 +46,8 @@
    - Per-case `onCleanup()` hooks run in `finally` blocks so MCP sessions, WebSocket clients, and temporary browser tabs are always closed cleanly.
 
 3. **4-Tier Progressive Verification Methodology**
-   - **Tier 1 — Functional & Equivalence Partitioning (`80` cases, `>=5` per feature `F1`–`F16`)**: Exercises every primary behavior and valid equivalence class for all 16 features.
-   - **Tier 2 — Boundary Value Analysis & Negative/Robustness (`80` cases, `>=5` per feature `F1`–`F16`)**: Exercises exact numeric boundaries (`min - 1`, `min`, `max`, `max + 1`), invalid enums, malformed/missing IDs, non-host unauthorized actions, duplicate submissions, disconnect resilience, and secret-redaction checks.
+   - **Tier 1 — Functional & Equivalence Partitioning (`21` cases, `>=5` per feature `F1`–`F16`)**: Exercises every primary behavior and valid equivalence class for all 16 features.
+   - **Tier 2 — Boundary Value Analysis & Negative/Robustness (`19` cases, `>=5` per feature `F1`–`F16`)**: Exercises exact numeric boundaries (`min - 1`, `min`, `max`, `max + 1`), invalid enums, malformed/missing IDs, non-host unauthorized actions, duplicate submissions, disconnect resilience, and secret-redaction checks.
    - **Tier 3 — Pairwise Combinatorial Interactions (`18` cases, `>=16`)**: 2-way covering array across `GameMode (6) × LocationMode (3) × BettingEnabled (2) × TotalRounds (3) × RoundTimer (2) × PanoramaProvider (3) × McpTransport (4)` covering 100% of valid 2-factor pairs without running all `2,592` Cartesian combinations.
    - **Tier 4 — Real-World Workload & E2E Browser Scenarios (`10` cases, `>=8`)**: Multi-step user + AI agent + multi-tab journeys across Welcome Hub, Pre-Match Setup, multi-tab WebSocket room sync, live MCP exploration/wager/guessing, round/match settlement, AI-Only Spectator Mode, and Top HUD Return Home.
 
@@ -34,29 +62,35 @@
 
 ## 2. Full Feature Coverage Inventory
 
-| Feature ID | Feature Name (`PROJECT.md`) | Req Mapping | Tier 1 (Func) | Tier 2 (BVA/Neg) | Tier 3 (Pairwise) | Tier 4 (Scenarios) | Total Direct Cases |
+Counts below are **implemented** case↔feature mappings, taken from `node scripts/verify-e2e.mjs --list` on 2026-12-01. A case may cover several features, so the columns sum above the 68 unique cases.
+
+| Feature ID | Feature Name (`PROJECT.md`) | Req Mapping | Tier 1 (Func) | Tier 2 (BVA/Neg) | Tier 3 (Pairwise) | Tier 4 (Scenarios) | Direct Mappings |
 |---|---|---|:---:|:---:|:---:|:---:|:---:|
-| **F1** | Shared Types & Contracts | R1–R3 | 5 (`T1-F01-01..05`) | 5 (`T2-F01-01..05`) | ✓ | ✓ | 10+ |
-| **F2** | MCP `submit_guess` Wager & Rules | R1 | 5 (`T1-F02-01..05`) | 5 (`T2-F02-01..05`) | ✓ | ✓ | 10+ |
-| **F3** | MCP Bridge Heartbeat & Transport Tracking | R3 | 5 (`T1-F03-01..05`) | 5 (`T2-F03-01..05`) | ✓ | ✓ | 10+ |
-| **F4** | Region-Tagged Location Catalog & Mountain Expansion | R1 | 5 (`T1-F04-01..05`) | 5 (`T2-F04-01..05`) | ✓ | ✓ | 10+ |
-| **F5** | Mountain Mapillary Seeds & Strict Pool Filtering | R1 | 5 (`T1-F05-01..05`) | 5 (`T2-F05-01..05`) | ✓ | ✓ | 10+ |
-| **F6** | Multi-Room & Multi-Human WS Sync | R1 | 5 (`T1-F06-01..05`) | 5 (`T2-F06-01..05`) | ✓ | ✓ | 10+ |
-| **F7** | 5 Matchup Modes Enforcement | R1 | 5 (`T1-F07-01..05`) | 5 (`T2-F07-01..05`) | ✓ | ✓ | 10+ |
-| **F8** | Confidence Chip Betting & Settlement | R1 | 5 (`T1-F08-01..05`) | 5 (`T2-F08-01..05`) | ✓ | ✓ | 10+ |
-| **F9** | Atomic Pre-Match Setup & Return Home Reset | R2–R3 | 5 (`T1-F09-01..05`) | 5 (`T2-F09-01..05`) | ✓ | ✓ | 10+ |
-| **F10** | Backend Live MCP Telemetry | R3 | 5 (`T1-F10-01..05`) | 5 (`T2-F10-01..05`) | ✓ | ✓ | 10+ |
-| **F11** | Tab-Scoped Client Session & Room API/WS Hooks | R1–R2 | 5 (`T1-F11-01..05`) | 5 (`T2-F11-01..05`) | ✓ | ✓ | 10+ |
-| **F12** | Two-Step Welcome Hub & Pre-Match Setup UI | R1–R2 | 5 (`T1-F12-01..05`) | 5 (`T2-F12-01..05`) | ✓ | ✓ | 10+ |
-| **F13** | Betting UI & Settlement Overlays | R1 | 5 (`T1-F13-01..05`) | 5 (`T2-F13-01..05`) | ✓ | ✓ | 10+ |
-| **F14** | Top HUD Quick Return Home & Live MCP Badge | R3 | 5 (`T1-F14-01..05`) | 5 (`T2-F14-01..05`) | ✓ | ✓ | 10+ |
-| **F15** | AI-Only Spectator Mode Multi-POV Stage | R1 | 5 (`T1-F15-01..05`) | 5 (`T2-F15-01..05`) | ✓ | ✓ | 10+ |
-| **F16** | `App.tsx` Welcome Hub <-> Arena Flow & `AgentHud` Integration | R1–R3 | 5 (`T1-F16-01..05`) | 5 (`T2-F16-01..05`) | ✓ | ✓ | 10+ |
-| **Totals** | **All 16 Features (`F1`–`F16`)** | **R1–R3** | **80** | **80** | **18** | **10** | **188** |
+| **F1** | Shared Types & Contracts | R1–R3 | 6 | 7 | 18 | 2 | 33 |
+| **F2** | MCP `submit_guess` Wager & Rules | R1 | 5 | 6 | 7 | 2 | 20 |
+| **F3** | MCP Bridge Heartbeat & Transport Tracking | R3 | 5 | 6 | 12 | 2 | 25 |
+| **F4** | Region-Tagged Location Catalog & Mountain Expansion | R1 | 5 | 5 | 12 | 2 | 24 |
+| **F5** | Mountain Mapillary Seeds & Strict Pool Filtering | R1 | 5 | 5 | 17 | 2 | 29 |
+| **F6** | Multi-Room & Multi-Human WS Sync | R1 | 5 | 7 | 6 | 3 | 21 |
+| **F7** | 5 Matchup Modes Enforcement | R1 | 5 | 5 | 18 | 4 | 32 |
+| **F8** | Confidence Chip Betting & Settlement | R1 | 6 | 5 | 11 | 1 | 23 |
+| **F9** | Atomic Pre-Match Setup & Return Home Reset | R2–R3 | 5 | 5 | 10 | 2 | 22 |
+| **F10** | Backend Live MCP Telemetry | R3 | 7 | 5 | 0 | 1 | 13 |
+| **F11** | Tab-Scoped Client Session & Room API/WS Hooks | R1–R2 | 6 | 7 | 0 | 3 | 16 |
+| **F12** | Two-Step Welcome Hub & Pre-Match Setup UI | R1–R2 | 5 | 5 | 0 | 6 | 16 |
+| **F13** | Betting UI & Settlement Overlays | R1 | 5 | 5 | 0 | 1 | 11 |
+| **F14** | Top HUD Quick Return Home & Live MCP Badge | R3 | 5 | 5 | 0 | 5 | 15 |
+| **F15** | AI-Only Spectator Mode Multi-POV Stage | R1 | 5 | 5 | 0 | 1 | 11 |
+| **F16** | `App.tsx` Welcome Hub <-> Arena Flow & `AgentHud` Integration | R1–R3 | 5 | 5 | 0 | 10 | 20 |
+| **Unique cases** | **All 16 Features (`F1`–`F16`)** | **R1–R3** | **21** | **19** | **18** | **10** | **68** |
+
+The `>=5` per-feature invariant holds for Tier 1 and Tier 2 for every feature, and `verifyAllTierCoverageInvariants` enforces it under `--require-all-tiers`. The original plan targeted 80 Tier 1 + 80 Tier 2 cases; the implemented suite is smaller (21 + 19) but still satisfies the invariant. Tier 4 is entirely browser-based, which is why the stale selectors in §0 take the whole tier down.
 
 ---
 
 ## 3. Category-Partition Equivalence Classes, BVA & Tier 1 / Tier 2 Specifications
+
+> **Status of this section:** §3 is the **design-time specification**. The case IDs written here (`T1-F01-01` … `T2-F16-05`) are the planned enumeration and are **not** the IDs implemented in `scripts/e2e/*` (real IDs are `T1-CON-01`, `T1-MCP-01`, `T1-LOC-01`, `T1-ROOM-01`, `T1-BET-01`, `T1-SPEC-01`, `T1-UI-01`, `T1-SPV-01`, `T2-BND-01` … `T2-BND-16`, `T2-SEC-17`). The partitions and oracles below remain the reference for what each feature must prove; use `node scripts/verify-e2e.mjs --list` for the authoritative case list. Implemented coverage per feature is in §2; current pass/fail is in §0.
 
 ### F1: Shared Types & Contracts
 - **Partitions**:
@@ -393,8 +427,8 @@
 - `scripts/verify-e2e.mjs` — CLI entrypoint & orchestrator (`node scripts/verify-e2e.mjs [flags]`).
 - `scripts/e2e/harness.mjs` — Port constants (`BACKEND_PORT = 3101`, `MCP_HTTP_PORT = 3102`, `FORBIDDEN_PORTS = [5173, 3001]`, `LIVE_UI_URL = 'http://localhost:5173'`), isolated server spawner/cleanup, HTTP/WS/MCP (`stdio`/`streamable-http`/`sse`) opaque-box clients, `assertNoSecretLeak()`, `scrubSecrets()`, suite registry & reporter.
 - `scripts/e2e/browser.mjs` — Pure-Node headless Chrome/Edge DevTools Protocol (CDP) driver using `globalThis.WebSocket` (with `ws` fallback) + `fetch` and isolated temp `--user-data-dir` (plus optional Playwright fallback if no Edge/Chrome binary is present).
-- `scripts/e2e/tier1_features.mjs` — Tier 1 functional cases (`>=80`, `>=5` per feature `F1`–`F16`).
-- `scripts/e2e/tier2_boundaries.mjs` — Tier 2 BVA & negative cases (`>=80`, `>=5` per feature `F1`–`F16`).
+- `scripts/e2e/tier1_features.mjs` — Tier 1 functional cases (**21 implemented**, `>=5` per feature `F1`–`F16`; the original target of 80 was not reached).
+- `scripts/e2e/tier2_boundaries.mjs` — Tier 2 BVA & negative cases (**19 implemented**, `>=5` per feature `F1`–`F16`; the original target of 80 was not reached).
 - `scripts/e2e/tier3_pairwise.mjs` — Tier 3 pairwise combinatorial cases (`>=16`, `18` defined).
 - `scripts/e2e/tier4_scenarios.mjs` — Tier 4 real-world E2E + CDP browser scenarios (`>=8`, `10` defined).
 
